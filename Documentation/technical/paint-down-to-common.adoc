@@ -140,13 +140,16 @@ dequeues a commit below this threshold.
 
 Single result
 ~~~~~~~~~~~~~
-When only one merge base is needed and the walk is in the
-ordered region with generation ordering, the first candidate
-found is necessarily the highest-generation common ancestor.
-No remaining commit in the queue can be a descendant of this
-candidate (generation ordering guarantees children are visited
-first), so it cannot be redundant and the walk can stop
-immediately.
+When only one merge base is needed, the walk stops once it has found
+a candidate and the next commit to visit is in the ordered region,
+wherever the candidate was found.
+
+No remaining commit can then be a descendant of a candidate: no
+commit in the ordered region can descend from one outside it (as
+generation numbers never increase along parent links), and
+descendants of a candidate inside it were visited first. Candidates
+may still be redundant with each other; `remove_redundant()` handles
+that.
 
 Related documentation
 ---------------------
