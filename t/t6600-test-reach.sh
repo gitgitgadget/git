@@ -417,6 +417,23 @@ test_expect_success 'merge-base --all commit-walk steps' '
 	test_paint_down_steps 81 9 57 37
 '
 
+test_expect_success 'merge-base without --all, result found outside commit-graph' '
+	# sr-MB and the tips are created after the commit-graph files
+	# were saved, so they are outside every graph, while their grid
+	# parents are inside the full and no-gdat graphs.  Once the walk
+	# has found sr-MB and enters the graph, it can stop instead of
+	# walking the grid down to commit-1-1.
+	mb=$(git commit-tree -m sr-MB -p commit-1-1 "$skew_tree") &&
+	tip1=$(git commit-tree -m sr-TIP1 \
+		-p "$mb" -p commit-9-1 "$skew_tree") &&
+	tip2=$(git commit-tree -m sr-TIP2 \
+		-p "$mb" -p commit-1-9 "$skew_tree") &&
+	>input &&
+	echo "$mb" >expect &&
+	run_all_modes git merge-base "$tip1" "$tip2" &&
+	test_paint_down_steps 21 3 11 3
+'
+
 test_expect_success 'merge-base --all with clock skew (side-exhaustion)' '
 	# Verify that the merge base is computed correctly even
 	# when commits have non-monotonic commit dates.

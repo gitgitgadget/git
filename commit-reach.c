@@ -92,6 +92,7 @@ struct paint_state {
 	timestamp_t min_generation;
 	timestamp_t last_gen;
 	timestamp_t topo_ceiling;
+	bool stop_below_ceiling;
 };
 
 static void paint_count_update(struct paint_state *state,
@@ -157,6 +158,9 @@ static struct commit *paint_queue_get(struct paint_state *state)
 
 	/* generation cutoff */
 	if (generation < state->min_generation)
+		return NULL;
+
+	if (state->stop_below_ceiling && generation < state->topo_ceiling)
 		return NULL;
 
 	/*
@@ -232,13 +236,13 @@ static int paint_down_to_common(struct repository *r,
 				commit->object.flags |= RESULT;
 				tail = commit_list_append(commit, tail);
 				/*
-				 * When the queue is generation-ordered,
-				 * no remaining common ancestor can be a
-				 * descendant of this one.
+				 * Only one merge base is wanted, and once the
+				 * walk is below the topo ceiling no remaining
+				 * commit can be a descendant of a candidate, so
+				 * it is safe to stop there.
 				 */
-				if (!(mb_flags & MERGE_BASE_FIND_ALL) &&
-				    state.last_gen < state.topo_ceiling)
-					break;
+				if (!(mb_flags & MERGE_BASE_FIND_ALL))
+					state.stop_below_ceiling = true;
 			}
 			/* Mark parents of a found merge stale */
 			flags |= STALE;
