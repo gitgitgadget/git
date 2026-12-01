@@ -67,6 +67,9 @@ mode_merge() {
 	perl -pe 's/^.*?\t//' |
 	sort -u |
 	while IFS= read fn; do
+		case "$fn" in
+		-*) fn=./$fn ;;
+		esac
 		grep -Hn '^<<<<<<<' "$fn"
 	done
 }
