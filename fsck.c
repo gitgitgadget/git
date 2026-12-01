@@ -659,7 +659,8 @@ static int fsck_tree(const struct object_id *tree_oid,
 		has_dotdot |= !strcmp(name, "..");
 		has_dotgit |= is_hfs_dotgit(name) || is_ntfs_dotgit(name);
 		has_zero_pad |= *(char *)desc.buffer == '0';
-		has_large_name |= tree_entry_len(&desc.entry) > max_tree_entry_len;
+		has_large_name |= max_tree_entry_len < 0 ||
+			tree_entry_len(&desc.entry) > (size_t)max_tree_entry_len;
 
 		if (is_hfs_dotgitmodules(name) || is_ntfs_dotgitmodules(name)) {
 			if (!S_ISLNK(mode))
