@@ -7,6 +7,7 @@
 #include "wt-status.h"
 
 struct commit;
+struct commit_list;
 struct index_state;
 struct repository;
 
@@ -258,6 +259,10 @@ int update_head_with_reflog(const struct commit *old_head,
 void commit_post_rewrite(struct repository *r,
 			 const struct commit *current_head,
 			 const struct object_id *new_head);
+void run_post_commit_hook(struct repository *r, int use_editor,
+			  const char *index_file,
+			  const struct commit_list *parents,
+			  struct object_id *oid);
 
 void create_autostash(struct repository *r, const char *path);
 void create_autostash_ref(struct repository *r, const char *refname,

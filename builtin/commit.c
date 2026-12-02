@@ -1962,8 +1962,9 @@ int cmd_commit(int argc,
 
 	repo_rerere(the_repository, 0);
 	run_auto_maintenance(the_repository, quiet);
-	run_commit_hook(use_editor, repo_get_index_file(the_repository),
-			NULL, "post-commit", NULL);
+	run_post_commit_hook(the_repository, use_editor,
+			     repo_get_index_file(the_repository),
+			     parents, &oid);
 	if (amend && !no_post_rewrite) {
 		commit_post_rewrite(the_repository, current_head, &oid);
 	}
