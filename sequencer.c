@@ -1375,6 +1375,56 @@ void commit_post_rewrite(struct repository *r,
 	run_rewrite_hook(&old_head->object.oid, new_head);
 }
 
+static int commit_parents_equal(const struct commit_list *a,
+				const struct commit_list *b)
+{
+	while (a && b) {
+		if (!oideq(&a->item->object.oid, &b->item->object.oid))
+			return 0;
+		a = a->next;
+		b = b->next;
+	}
+	return !a && !b;
+}
+
+void run_post_commit_hook(struct repository *r, int use_editor,
+			  const char *index_file,
+			  const struct commit_list *parents,
+			  struct object_id *oid)
+{
+	struct ref_store *refs = get_main_ref_store(r);
+	char *orig_head;
+	const char *new_head;
+	struct object_id head_oid;
+	struct commit *head_commit;
+	int invoked_hook = 0;
+
+	orig_head = refs_resolve_refdup(refs, "HEAD", RESOLVE_REF_READING,
+					NULL, NULL);
+	run_commit_hook(use_editor, index_file, &invoked_hook,
+			"post-commit", NULL);
+	if (!invoked_hook || !orig_head)
+		goto out;
+
+	new_head = refs_resolve_ref_unsafe(refs, "HEAD", RESOLVE_REF_READING,
+					   &head_oid, NULL);
+	if (!new_head || strcmp(new_head, orig_head) || oideq(&head_oid, oid))
+		goto out;
+
+	if (odb_read_object_info(r->objects, &head_oid, NULL) != OBJ_COMMIT)
+		goto out;
+
+	head_commit = lookup_commit(r, &head_oid);
+	if (!head_commit || repo_parse_commit(r, head_commit))
+		goto out;
+
+	if (commit_parents_equal(parents, head_commit->parents))
+		oidcpy(oid, &head_oid);
+
+out:
+	free(orig_head);
+}
+
 static int run_prepare_commit_msg_hook(struct repository *r,
 				       struct strbuf *msg,
 				       const char *commit)
@@ -1724,7 +1774,7 @@ static int try_to_commit(struct repository *r,
 		goto out;
 	}
 
-	run_commit_hook(0, r->index_file, NULL, "post-commit", NULL);
+	run_post_commit_hook(r, 0, r->index_file, parents, oid);
 	if (flags & AMEND_MSG)
 		commit_post_rewrite(r, current_head, oid);
 
