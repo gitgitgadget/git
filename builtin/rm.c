@@ -98,7 +98,7 @@ static void submodules_absorb_gitdir_if_needed(void)
 	}
 }
 
-static int check_local_mod(struct object_id *head, int index_only)
+static int check_local_mod(struct object_id *head, int worktree, int staged)
 {
 	/*
 	 * Items in list are already sorted in the cache order,
@@ -197,16 +197,21 @@ static int check_local_mod(struct object_id *head, int index_only)
 		/*
 		 * If the index does not match the file in the work
 		 * tree and if it does not match the HEAD commit
-		 * either, (1) "git rm" without --staged definitely
-		 * will lose information; (2) "git rm --staged" will
-		 * lose information unless it is about removing an
-		 * "intent to add" entry.
+		 * either, (1) "git rm" definitely will lose information;
+		 * (2) "git rm --staged" will lose information unless it
+		 * is about removing an "intent to add" entry.
+		 * "git rm --worktree" keeps the index entry, so only
+		 * local changes are at risk.
 		 */
-		if (local_changes && staged_changes) {
-			if (!index_only || !ce_intent_to_add(ce))
+		if (worktree && !staged) {
+			if (local_changes)
+				string_list_append(&files_local, name);
+		}
+		else if (local_changes && staged_changes) {
+			if (worktree || !ce_intent_to_add(ce))
 				string_list_append(&files_staged, name);
 		}
-		else if (!index_only) {
+		else if (worktree) {
 			if (staged_changes)
 				string_list_append(&files_cached, name);
 			if (local_changes)
@@ -236,8 +241,9 @@ static int check_local_mod(struct object_id *head, int index_only)
 			  Q_("the following file has local modifications:",
 			     "the following files have local modifications:",
 			     files_local.nr),
-			  _("\n(use --staged to keep the file,"
-			    " or -f to force removal)"),
+			  staged ? _("\n(use --staged to keep the file,"
+				     " or -f to force removal)")
+				 : _("\n(use -f to force removal)"),
 			  &errs);
 	string_list_clear(&files_local, 0);
 
@@ -403,7 +409,7 @@ int cmd_rm(int argc,
 		struct object_id oid;
 		if (repo_get_oid(the_repository, "HEAD", &oid))
 			oidclr(&oid, the_repository->hash_algo);
-		if (check_local_mod(&oid, !worktree))
+		if (check_local_mod(&oid, worktree, staged))
 			exit(1);
 	}
 
