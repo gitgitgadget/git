@@ -264,6 +264,32 @@ test_expect_success 'squashes when the base is the root commit' '
 	test "$tip_tree" = "$(git rev-parse HEAD^{tree})"
 '
 
+test_expect_success 'squashes onto the fork point when the base has moved on' '
+	test_when_finished "rm -rf upstream downstream" &&
+	git init upstream &&
+	(
+		cd upstream &&
+		test_commit base
+	) &&
+	git clone --single-branch upstream downstream &&
+	(
+		cd upstream &&
+		test_commit upstream-moved
+	) &&
+	(
+		cd downstream &&
+		test_commit one &&
+		test_commit two &&
+		git fetch &&
+		git history squash --no-edit origin..HEAD &&
+		check_log_subjects HEAD <<-\EOF &&
+		one
+		base
+		EOF
+		test_cmp_rev two^{tree} HEAD^{tree}
+	)
+'
+
 test_expect_success 'squashing a mix of fixups' '
 	git reset --hard three &&
 	echo fix >file &&

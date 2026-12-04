@@ -128,7 +128,10 @@ The range is given in the usual `<base>..<tip>` form, where _<base>_ is
 the commit just below the oldest commit to squash. For example, `git
 history squash HEAD~3..HEAD` folds the three most recent commits into
 one, and `git history squash HEAD~5..HEAD~2` squashes an interior range
-while leaving the two newest commits in place. Several revisions may be
+while leaving the two newest commits in place. _<base>_ may also be a
+branch that has gained commits since _<tip>_ forked from it, so `git
+history squash origin/main..HEAD` folds the commits made since the fork
+even after a fetch has updated `origin/main`. Several revisions may be
 given, for example `HEAD~3..HEAD ^topic` to additionally exclude what is
 already on `topic`. Rev-list options may also be given, but any that would
 change how the range is walked are overridden with a warning.
