@@ -8,20 +8,19 @@ git-rm - Remove files from the working tree and from the index
 SYNOPSIS
 --------
 [synopsis]
-git rm [-f | --force] [-n] [-r] [--cached] [--ignore-unmatch]
-       [--quiet] [--pathspec-from-file=<file> [--pathspec-file-nul]]
+git rm [-f | --force] [-n] [-r] [-W | --worktree] [-S | --staged]
+       [--cached] [--ignore-unmatch] [--quiet]
+       [--pathspec-from-file=<file> [--pathspec-file-nul]]
        [--] [<pathspec>...]
 
 DESCRIPTION
 -----------
-Remove files matching pathspec from the index, or from the working tree
-and the index. `git rm` will not remove a file from just your working
-directory. (There is no option to remove a file only from the working
-tree and yet keep it in the index; use `/bin/rm` if you want to do
-that.) The files being removed have to be identical to the tip of the
-branch, and no updates to their contents can be staged in the index,
+Remove files matching pathspec from the index, the working tree, or
+both. By default, `git rm` removes from both. The files being removed
+have to be identical to the tip of the branch, and no updates to their
+contents can be staged in the index,
 though that default behavior can be overridden with the `-f` option.
-When `--cached` is given, the staged content has to
+When running `--staged` without `--worktree`, the staged content has to
 match either the tip of the branch or the file on disk,
 allowing the file to be removed from just the index. When
 sparse-checkouts are in use (see linkgit:git-sparse-checkout[1]),
@@ -64,10 +63,18 @@ For more details, see the _<pathspec>_ entry in linkgit:gitglossary[7].
 	the list of files (useful when filenames might be mistaken
 	for command-line options).
 
+`-W`::
+`--worktree`::
+	Remove paths from the working tree. Paths stay in the
+	index unless paired with `--staged`.
+
+`-S`::
+`--staged`::
+	Remove paths from the index. Paths stay in the working
+	tree, whether modified or not, unless paired with `--worktree`.
+
 `--cached`::
-	Use this option to unstage and remove paths only from the index.
-	Working tree files, whether modified or not, will be
-	left alone.
+	Synonym for `--staged`.
 
 `--ignore-unmatch`::
 	Exit with a zero status even if no files matched.
@@ -146,7 +153,7 @@ your working tree is dirty so that you cannot use `git commit -a`),
 use the following command:
 
 ----------------
-git diff --name-only --diff-filter=D -z | xargs -0 git rm --cached
+git diff --name-only --diff-filter=D -z | xargs -0 git rm --staged
 ----------------
 
 SUBMODULES
@@ -157,9 +164,11 @@ tree, as their repository lives inside the `.git` directory of the
 superproject. If a submodule (or one of those nested inside it)
 still uses a `.git` directory, `git rm` moves the submodules
 git directory into the superprojects git directory to protect
-the submodule's history. If it exists the `submodule.<name>` section
-in the linkgit:gitmodules[5] file will also be removed and that file
-will be staged (unless `--cached` or `-n` are used).
+the submodule's history. If it exists the `submodule.<name>`
+section in the linkgit:gitmodules[5] file will also be removed and
+that file will be staged (unless `--staged` is used without `--worktree`,
+or `-n` is used). Using `--worktree` without `--staged` on a submodule is
+refused; see `deinit` below.
 
 A submodule is considered up to date when the `HEAD` is the same as
 recorded in the index, no tracked files are modified and no untracked
