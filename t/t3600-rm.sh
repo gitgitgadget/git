@@ -203,6 +203,31 @@ test_expect_success 'rm --worktree deletes the file and keeps it in the index' '
 	git ls-files --error-unmatch worktree-only
 '
 
+test_expect_success 'rm --worktree allows changes staged in the index' '
+	echo content >worktree-staged &&
+	git add worktree-staged &&
+	git rm --worktree worktree-staged &&
+	test_path_is_missing worktree-staged &&
+	git ls-files --error-unmatch worktree-staged
+'
+
+test_expect_success 'rm --worktree refuses to drop local modifications' '
+	cat >expect <<-\EOF &&
+	error: the following file has local modifications:
+	    worktree-local
+	(use -f to force removal)
+	EOF
+	echo content >worktree-local &&
+	git add worktree-local &&
+	echo changed >worktree-local &&
+	test_must_fail git rm --worktree worktree-local 2>actual &&
+	test_cmp expect actual &&
+	test_path_is_file worktree-local &&
+	git rm -f --worktree worktree-local &&
+	test_path_is_missing worktree-local &&
+	git ls-files --error-unmatch worktree-local
+'
+
 test_expect_success 'rm --staged --worktree removes the file from both' '
 	echo content >staged-and-worktree &&
 	git add staged-and-worktree &&
