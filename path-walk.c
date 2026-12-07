@@ -14,6 +14,7 @@
 #include "odb.h"
 #include "object.h"
 #include "oid-array.h"
+#include "packfile.h"
 #include "path.h"
 #include "prio-queue.h"
 #include "repository.h"
@@ -144,6 +145,10 @@ static int add_tree_entries(struct path_walk_context *ctx,
 		      oid_to_hex(oid));
 		return -1;
 	} else if (repo_parse_tree_gently(ctx->repo, tree, 1)) {
+		if (ctx->revs->ignore_missing_links ||
+		    (ctx->revs->exclude_promisor_objects &&
+		     is_promisor_object(ctx->repo, oid)))
+			return 0;
 		error("bad tree object %s", oid_to_hex(oid));
 		return -1;
 	}
