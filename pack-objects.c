@@ -165,6 +165,7 @@ void clear_packing_data(struct packing_data *pdata)
 	free(pdata->layer);
 	free(pdata->objects);
 	free(pdata->regions);
+	free(pdata->region_objects);
 	free(pdata->tree_depth);
 }
 

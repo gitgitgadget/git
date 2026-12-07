@@ -3434,6 +3434,32 @@ static int should_attempt_deltas(struct object_entry *entry)
 	return 1;
 }
 
+static void add_region_object(uint32_t pos)
+{
+	ALLOC_GROW(to_pack.region_objects,
+		   to_pack.nr_region_objects + 1,
+		   to_pack.nr_region_objects_alloc);
+	to_pack.region_objects[to_pack.nr_region_objects++] = pos;
+}
+
+/*
+ * Group the positions added to 'region_objects' since 'start' into a
+ * new region, if there are any.
+ */
+static void add_region(size_t start)
+{
+	if (start == to_pack.nr_region_objects)
+		return;
+
+	ALLOC_GROW(to_pack.regions,
+		   to_pack.nr_regions + 1,
+		   to_pack.nr_regions_alloc);
+
+	to_pack.regions[to_pack.nr_regions].start = start;
+	to_pack.regions[to_pack.nr_regions].nr = to_pack.nr_region_objects - start;
+	to_pack.nr_regions++;
+}
+
 static void find_deltas_for_region(struct object_entry *list,
 				   struct packing_region *region,
 				   unsigned int *processed)
@@ -3443,7 +3469,8 @@ static void find_deltas_for_region(struct object_entry *list,
 
 	ALLOC_ARRAY(delta_list, region->nr);
 	for (size_t i = 0; i < region->nr; i++) {
-		struct object_entry *entry = list + region->start + i;
+		uint32_t pos = to_pack.region_objects[region->start + i];
+		struct object_entry *entry = list + pos;
 		if (should_attempt_deltas(entry))
 			delta_list[delta_list_nr++] = entry;
 	}
@@ -4824,6 +4851,7 @@ static int add_objects_by_path(const char *path,
 {
 	size_t oe_start = to_pack.nr_objects;
 	size_t oe_end;
+	size_t region_start;
 	unsigned int *processed = data;
 
 	/*
@@ -4881,13 +4909,10 @@ static int add_objects_by_path(const char *path,
 	if (oe_end == oe_start || !window)
 		return 0;
 
-	ALLOC_GROW(to_pack.regions,
-		   to_pack.nr_regions + 1,
-		   to_pack.nr_regions_alloc);
-
-	to_pack.regions[to_pack.nr_regions].start = oe_start;
-	to_pack.regions[to_pack.nr_regions].nr = oe_end - oe_start;
-	to_pack.nr_regions++;
+	region_start = to_pack.nr_region_objects;
+	for (size_t pos = oe_start; pos < oe_end; pos++)
+		add_region_object(pos);
+	add_region(region_start);
 
 	*processed += oids->nr;
 	display_progress(progress_state, *processed);
