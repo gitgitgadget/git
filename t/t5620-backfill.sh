@@ -20,7 +20,11 @@ test_expect_success 'backfill rejects incompatible filter options' '
 	test_grep "cannot backfill with these filter options" err &&
 
 	test_must_fail git backfill --objects --filter=blob:limit=10m 2>err &&
-	test_grep "cannot backfill with blob size limits" err
+	test_grep "cannot backfill with blob size limits" err &&
+
+	oid=$(echo "*.txt" | git hash-object -w --stdin) &&
+	test_must_fail git backfill --objects --filter=sparse:oid=$oid 2>err &&
+	test_grep "cannot backfill with these filter options" err
 '
 
 # We create objects in the 'src' repo.

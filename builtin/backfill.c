@@ -96,7 +96,7 @@ static void reject_unsupported_rev_list_options(struct rev_info *revs)
 	if (revs->explicit_diff_merges)
 		die(_("'%s' cannot be used with 'git backfill'"),
 		    "--diff-merges");
-	if (!path_walk_filter_compatible(&revs->filter))
+	if (!path_walk_filter_compatible(revs->repo, &revs->filter))
 		die(_("cannot backfill with these filter options"));
 	if (revs->filter.blob_limit_value)
 		die(_("cannot backfill with blob size limits"));

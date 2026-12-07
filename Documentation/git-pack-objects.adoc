@@ -407,8 +407,9 @@ bitmap traversal is used for object enumeration, with path-walk
 remaining as the fallback traversal when the bitmap cannot satisfy the
 request. The `--path-walk` option supports the `--filter=<spec>` forms
 `blob:none`, `blob:limit=<n>`, `tree:0`, `object:type=<type>`, and
-`sparse:<oid>`. These supported filter types can be combined with the
-`combine:<spec>+<spec>` form.
+`sparse:<oid>` with cone-mode patterns. These supported filter types can
+be combined with the `combine:<spec>+<spec>` form, using at most one
+`sparse:<oid>`. Other filters disable `--path-walk` with a warning.
 
 
 DELTA ISLANDS

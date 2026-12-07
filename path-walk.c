@@ -592,7 +592,8 @@ static int setup_pending_objects(struct path_walk_info *info,
 	return 0;
 }
 
-static int prepare_filters_one(struct path_walk_info *info,
+static int prepare_filters_one(struct repository *repo,
+			       struct path_walk_info *info,
 			       struct list_objects_filter_options *options)
 {
 	switch (options->choice) {
@@ -600,21 +601,17 @@ static int prepare_filters_one(struct path_walk_info *info,
 		return 1;
 
 	case LOFC_BLOB_NONE:
-		if (info) {
-			info->blobs = 0;
-			list_objects_filter_release(options);
-		}
+		info->blobs = 0;
+		list_objects_filter_release(options);
 		return 1;
 
 	case LOFC_BLOB_LIMIT:
-		if (info) {
-			if (!options->blob_limit_value)
-				info->blobs = 0;
-			else if (!info->blob_limit ||
-				 info->blob_limit > options->blob_limit_value)
-				info->blob_limit = options->blob_limit_value;
-			list_objects_filter_release(options);
-		}
+		if (!options->blob_limit_value)
+			info->blobs = 0;
+		else if (!info->blob_limit ||
+			 info->blob_limit > options->blob_limit_value)
+			info->blob_limit = options->blob_limit_value;
+		list_objects_filter_release(options);
 		return 1;
 
 	case LOFC_TREE_DEPTH:
@@ -623,66 +620,60 @@ static int prepare_filters_one(struct path_walk_info *info,
 			      options->tree_exclude_depth);
 			return 0;
 		}
-		if (info) {
-			info->trees = 0;
-			info->blobs = 0;
-		}
+		info->trees = 0;
+		info->blobs = 0;
 		return 1;
 
 	case LOFC_OBJECT_TYPE:
-		if (info) {
-			info->commits &= options->object_type == OBJ_COMMIT;
-			info->tags &= options->object_type == OBJ_TAG;
-			info->trees &= options->object_type == OBJ_TREE;
-			info->blobs &= options->object_type == OBJ_BLOB;
-			info->strict_types = 1;
-			list_objects_filter_release(options);
-		}
+		info->commits &= options->object_type == OBJ_COMMIT;
+		info->tags &= options->object_type == OBJ_TAG;
+		info->trees &= options->object_type == OBJ_TREE;
+		info->blobs &= options->object_type == OBJ_BLOB;
+		info->strict_types = 1;
+		list_objects_filter_release(options);
 		return 1;
 
-	case LOFC_SPARSE_OID:
-		if (info) {
-			struct object_id sparse_oid;
-			struct repository *repo = info->revs->repo;
+	case LOFC_SPARSE_OID: {
+		struct object_id sparse_oid;
 
-			if (info->pl) {
-				warning(_("sparse filter cannot be combined with existing sparse patterns"));
-				return 0;
-			}
+		if (info->pl) {
+			warning(_("sparse filter cannot be combined with existing sparse patterns"));
+			return 0;
+		}
 
-			if (repo_get_oid_with_flags(repo,
-						    options->sparse_oid_name,
-						    &sparse_oid,
-						    GET_OID_BLOB)) {
-				error(_("unable to access sparse blob in '%s'"),
-				      options->sparse_oid_name);
-				return 0;
-			}
+		if (repo_get_oid_with_flags(repo,
+					    options->sparse_oid_name,
+					    &sparse_oid,
+					    GET_OID_BLOB)) {
+			error(_("unable to access sparse blob in '%s'"),
+			      options->sparse_oid_name);
+			return 0;
+		}
 
-			CALLOC_ARRAY(info->pl, 1);
-			info->pl->use_cone_patterns = 1;
+		CALLOC_ARRAY(info->pl, 1);
+		info->pl->use_cone_patterns = 1;
 
-			if (add_patterns_from_blob_to_list(&sparse_oid, "", 0,
-							   info->pl) < 0) {
-				clear_pattern_list(info->pl);
-				FREE_AND_NULL(info->pl);
-				error(_("unable to parse sparse filter data in '%s'"),
-				      oid_to_hex(&sparse_oid));
-				return 0;
-			}
+		if (add_patterns_from_blob_to_list(&sparse_oid, "", 0,
+						   info->pl) < 0) {
+			clear_pattern_list(info->pl);
+			FREE_AND_NULL(info->pl);
+			error(_("unable to parse sparse filter data in '%s'"),
+			      oid_to_hex(&sparse_oid));
+			return 0;
+		}
 
-			if (!info->pl->use_cone_patterns) {
-				clear_pattern_list(info->pl);
-				FREE_AND_NULL(info->pl);
-				warning(_("sparse filter is not cone-mode compatible"));
-				return 0;
-			}
+		if (!info->pl->use_cone_patterns) {
+			clear_pattern_list(info->pl);
+			FREE_AND_NULL(info->pl);
+			warning(_("sparse filter is not cone-mode compatible"));
+			return 0;
 		}
 		return 1;
+	}
 
 	case LOFC_COMBINE:
 		for (size_t i = 0; i < options->sub_nr; i++) {
-			if (!prepare_filters_one(info, &options->sub[i]))
+			if (!prepare_filters_one(repo, info, &options->sub[i]))
 				return 0;
 		}
 		return 1;
@@ -694,19 +685,33 @@ static int prepare_filters_one(struct path_walk_info *info,
 	}
 }
 
-static int prepare_filters(struct path_walk_info *info,
+static int prepare_filters(struct repository *repo,
+			   struct path_walk_info *info,
 			   struct list_objects_filter_options *options)
 {
-	if (!prepare_filters_one(info, options))
+	if (!prepare_filters_one(repo, info, options))
 		return 0;
-	if (info)
-		list_objects_filter_release(options);
+	list_objects_filter_release(options);
 	return 1;
 }
 
-int path_walk_filter_compatible(struct list_objects_filter_options *options)
+int path_walk_filter_compatible(struct repository *repo,
+				struct list_objects_filter_options *options)
 {
-	return prepare_filters(NULL, options);
+	struct path_walk_info info = PATH_WALK_INFO_INIT;
+	struct list_objects_filter_options copy = LIST_OBJECTS_FILTER_INIT;
+	int ret;
+
+	/*
+	 * Prepare a copy of the filter exactly as walk_objects_by_path()
+	 * would, so that a sparse filter that the walk cannot use is
+	 * rejected before the caller starts walking.
+	 */
+	list_objects_filter_copy(&copy, options);
+	ret = prepare_filters(repo, &info, &copy);
+	list_objects_filter_release(&copy);
+	path_walk_info_clear(&info);
+	return ret;
 }
 
 /**
@@ -737,7 +742,7 @@ int walk_objects_by_path(struct path_walk_info *info)
 
 	trace2_region_enter("path-walk", "commit-walk", info->revs->repo);
 
-	if (!prepare_filters(info, &info->revs->filter))
+	if (!prepare_filters(info->revs->repo, info, &info->revs->filter))
 		return -1;
 
 	CALLOC_ARRAY(commit_list, 1);

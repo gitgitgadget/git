@@ -7,6 +7,7 @@
 struct rev_info;
 struct oid_array;
 struct pattern_list;
+struct repository;
 
 /**
  * The type of a function pointer for the method that is called on a list of
@@ -113,6 +114,9 @@ int walk_objects_by_path(struct path_walk_info *info);
 struct list_objects_filter_options;
 /**
  * Given a set of options for filtering objects, return 1 if the options
- * are compatible with the path-walk API and 0 otherwise.
+ * are compatible with the path-walk API and 0 otherwise. This reads the
+ * patterns of any sparse:oid filter from 'repo', so that a sparse filter
+ * that the path-walk cannot use is rejected before walking.
  */
-int path_walk_filter_compatible(struct list_objects_filter_options *options);
+int path_walk_filter_compatible(struct repository *repo,
+				struct list_objects_filter_options *options);

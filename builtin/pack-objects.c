@@ -5362,7 +5362,7 @@ int cmd_pack_objects(int argc,
 
 	if (path_walk) {
 		const char *option = NULL;
-		if (!path_walk_filter_compatible(&filter_options))
+		if (!path_walk_filter_compatible(the_repository, &filter_options))
 			option = "--filter";
 
 		if (option) {
