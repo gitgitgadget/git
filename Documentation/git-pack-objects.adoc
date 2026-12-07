@@ -410,6 +410,12 @@ request. The `--path-walk` option supports the `--filter=<spec>` forms
 `sparse:<oid>` with cone-mode patterns. These supported filter types can
 be combined with the `combine:<spec>+<spec>` form, using at most one
 `sparse:<oid>`. Other filters disable `--path-walk` with a warning.
++
+With `--stdin-packs`, the path-walk is used in place of the revision
+walk that discovers the names of objects (and, in `follow` mode,
+additional objects to pack). Objects in the input packs that are not
+found by that walk are still packed, but only take part in the second
+compression pass.
 
 
 DELTA ISLANDS

@@ -3899,24 +3899,25 @@ static int add_object_entry_from_pack(const struct object_id *oid,
 	return 0;
 }
 
-static void show_object_pack_hint(struct object *object, const char *name,
-				  void *data)
+/*
+ * Fill in the name hash and delta attributes of an object reached by the
+ * walk over --stdin-packs, adding it to the packing list first in "follow"
+ * mode. Returns the packing list entry, or NULL if the object is not being
+ * packed.
+ */
+static struct object_entry *add_stdin_packs_hint(const struct object_id *oid,
+						 enum object_type type,
+						 const char *name,
+						 enum stdin_packs_mode mode)
 {
-	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
 	struct object_entry *oe;
 
-	if (mode == STDIN_PACKS_MODE_FOLLOW) {
-		if (object->type == OBJ_BLOB &&
-		    !odb_has_object(the_repository->objects, &object->oid, 0))
-			return;
-		add_object_entry(&object->oid, object->type, name, 0);
-		if (object->type == OBJ_COMMIT)
-			return;
-	}
+	if (mode == STDIN_PACKS_MODE_FOLLOW)
+		add_object_entry(oid, type, name, 0);
 
-	oe = packlist_find(&to_pack, &object->oid);
-	if (!oe)
-		return;
+	oe = packlist_find(&to_pack, oid);
+	if (!oe || type == OBJ_COMMIT)
+		return oe;
 
 	/*
 	 * Our 'to_pack' list was constructed by iterating all
@@ -3935,6 +3936,20 @@ static void show_object_pack_hint(struct object *object, const char *name,
 
 	if (mode != STDIN_PACKS_MODE_FOLLOW)
 		stdin_packs_hints_nr++;
+
+	return oe;
+}
+
+static void show_object_pack_hint(struct object *object, const char *name,
+				  void *data)
+{
+	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
+
+	if (mode == STDIN_PACKS_MODE_FOLLOW && object->type == OBJ_BLOB &&
+	    !odb_has_object(the_repository->objects, &object->oid, 0))
+		return;
+
+	add_stdin_packs_hint(&object->oid, object->type, name, mode);
 }
 
 static void show_commit_pack_hint(struct commit *commit, void *data)
@@ -3948,6 +3963,76 @@ static void show_commit_pack_hint(struct commit *commit, void *data)
 
 	/* nothing to do; commits don't have a namehash */
 
+}
+
+/*
+ * The path-walk version of show_object_pack_hint(). In addition to
+ * filling in the namehash, group the objects at each path into a
+ * region for the path-based delta pass.
+ */
+static int add_stdin_packs_path_hints(const char *path,
+				      struct oid_array *oids,
+				      enum object_type type,
+				      void *data)
+{
+	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
+	size_t region_start = to_pack.nr_region_objects;
+
+	for (size_t i = 0; i < oids->nr; i++) {
+		const struct object_id *oid = &oids->oid[i];
+		struct object *o = lookup_object(the_repository, oid);
+		struct object_entry *oe;
+
+		/* traverse_commit_list() would not show these. */
+		if (o && (o->flags & UNINTERESTING))
+			continue;
+
+		/*
+		 * Unlike the revision walk, the path-walk reports trees
+		 * before trying to read them.
+		 */
+		if (mode == STDIN_PACKS_MODE_FOLLOW && type != OBJ_COMMIT &&
+		    !odb_has_object(the_repository->objects, oid, 0))
+			continue;
+
+		/* Commits have no namehash, but may delta each other. */
+		oe = add_stdin_packs_hint(oid, type, path, mode);
+		if (oe && window)
+			add_region_object(oe - to_pack.objects);
+	}
+
+	add_region(region_start);
+	return 0;
+}
+
+static void stdin_packs_traverse(struct rev_info *revs,
+				 enum stdin_packs_mode *mode)
+{
+	if (path_walk) {
+		struct path_walk_info info = PATH_WALK_INFO_INIT;
+		int ret;
+
+		info.revs = revs;
+		info.path_fn = add_stdin_packs_path_hints;
+		info.path_fn_data = mode;
+
+		trace2_region_enter("pack-objects", "path-walk", revs->repo);
+		ret = walk_objects_by_path(&info);
+		trace2_region_leave("pack-objects", "path-walk", revs->repo);
+
+		path_walk_info_clear(&info);
+
+		if (ret)
+			die(_("failed to pack objects via path-walk"));
+		return;
+	}
+
+	if (prepare_revision_walk(revs))
+		die(_("revision walk setup failed"));
+	traverse_commit_list(revs,
+			     show_commit_pack_hint,
+			     show_object_pack_hint,
+			     mode);
 }
 
 /*
@@ -4190,12 +4275,7 @@ static void read_stdin_packs(struct repository *repo,
 	if (rev_list_unpacked)
 		add_unreachable_loose_objects(&revs);
 
-	if (prepare_revision_walk(&revs))
-		die(_("revision walk setup failed"));
-	traverse_commit_list(&revs,
-			     show_commit_pack_hint,
-			     show_object_pack_hint,
-			     &mode);
+	stdin_packs_traverse(&revs, &mode);
 
 	release_revisions(&revs);
 
@@ -5335,8 +5415,12 @@ int cmd_pack_objects(int argc,
 		usage_with_options(pack_usage, pack_objects_options);
 
 	if (path_walk < 0) {
+		/*
+		 * --stdin-packs cannot make thin packs; leave that to die
+		 * below instead of ignoring --thin.
+		 */
 		if (use_bitmap_index > 0 ||
-		    !use_internal_rev_list)
+		    (!use_internal_rev_list && (!stdin_packs || thin)))
 			path_walk = 0;
 		else if (the_repository->gitdir &&
 			 the_repository->settings.pack_use_path_walk)
