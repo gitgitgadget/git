@@ -766,4 +766,25 @@ test_expect_success '--path-walk thin pack' '
 	git -C server index-pack --fix-thin --stdin <out.pack
 '
 
+test_expect_success PERL_TEST_HELPERS '--path-walk dies instead of writing an incomplete pack' '
+	test_when_finished "rm -rf pw-broken" &&
+	git init pw-broken &&
+	(
+		cd pw-broken &&
+		blob=$(echo content | git hash-object -w --stdin) &&
+
+		# The path-walk fails to expand "b" after it has consumed
+		# the commits, so it must not fall back to a revision walk.
+		printf "100644 a\0$(echo $blob | hex2oct)40000 b\0$(echo $blob | hex2oct)" >broken-tree &&
+		tree=$(git hash-object -w --literally -t tree broken-tree) &&
+		git commit-tree -m broken $tree >in &&
+
+		test_must_fail git pack-objects --revs --no-path-walk \
+			--stdout <in >/dev/null &&
+		test_must_fail git pack-objects --revs --path-walk \
+			--stdout <in >/dev/null 2>err &&
+		test_grep "fatal: failed to pack objects via path-walk" err
+	)
+'
+
 test_done

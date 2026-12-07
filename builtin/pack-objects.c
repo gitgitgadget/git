@@ -5015,14 +5015,16 @@ static void get_object_list(struct rev_info *revs, struct strvec *argv)
 	if (!fn_show_object)
 		fn_show_object = show_object;
 
+	/*
+	 * Do not fall back to the revision walk if the path-walk fails:
+	 * it has already consumed the commits in 'revs', marked objects
+	 * as SEEN, and added some of them to the pack, so the revision
+	 * walk would silently write an incomplete pack.
+	 */
 	if (path_walk) {
-		if (get_object_list_path_walk(revs)) {
-			warning(_("failed to pack objects via path-walk"));
-			path_walk = 0;
-		}
-	}
-
-	if (!path_walk) {
+		if (get_object_list_path_walk(revs))
+			die(_("failed to pack objects via path-walk"));
+	} else {
 		if (prepare_revision_walk(revs))
 			die(_("revision walk setup failed"));
 		mark_edges_uninteresting(revs, show_edge, sparse);
