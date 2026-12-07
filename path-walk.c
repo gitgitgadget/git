@@ -17,6 +17,7 @@
 #include "packfile.h"
 #include "path.h"
 #include "prio-queue.h"
+#include "repo-settings.h"
 #include "repository.h"
 #include "revision.h"
 #include "string-list.h"
@@ -32,6 +33,16 @@ struct type_and_oid_list {
 	enum object_type type;
 	struct oid_array oids;
 	int maybe_interesting;
+
+	/*
+	 * The number of trees above the objects in this list, counted
+	 * like traverse_commit_list() does for core.maxTreeDepth. If
+	 * objects at different depths share a path, which only happens
+	 * with a tree entry name that contains a slash, keep the
+	 * smallest depth so the walk is never stricter than the
+	 * revision walk.
+	 */
+	int depth;
 };
 
 #define TYPE_AND_OID_LIST_INIT { \
@@ -116,14 +127,18 @@ static void add_path_to_list(struct path_walk_context *ctx,
 			     const char *path,
 			     enum object_type type,
 			     struct object_id *oid,
-			     int interesting)
+			     int interesting,
+			     int depth)
 {
 	struct type_and_oid_list *list = strmap_get(&ctx->paths_to_lists, path);
 
 	if (!list) {
 		CALLOC_ARRAY(list, 1);
 		list->type = type;
+		list->depth = depth;
 		strmap_put(&ctx->paths_to_lists, path, list);
+	} else if (depth < list->depth) {
+		list->depth = depth;
 	}
 
 	list->maybe_interesting |= interesting;
@@ -142,6 +157,7 @@ static int tree_is_included(struct rev_info *revs, struct object *obj)
 
 static int add_tree_entries(struct path_walk_context *ctx,
 			    const char *base_path,
+			    int depth,
 			    struct object_id *oid)
 {
 	struct tree_desc desc;
@@ -149,6 +165,17 @@ static int add_tree_entries(struct path_walk_context *ctx,
 	struct strbuf path = STRBUF_INIT;
 	size_t base_len;
 	struct tree *tree = lookup_tree(ctx->repo, oid);
+
+	/*
+	 * Like traverse_commit_list(), do not check the depth of
+	 * UNINTERESTING trees, which the revision walk does not walk.
+	 */
+	if (depth > ctx->repo->settings.max_allowed_tree_depth &&
+	    !(tree && (tree->object.flags & UNINTERESTING))) {
+		error(_("exceeded maximum allowed tree depth at tree %s"),
+		      oid_to_hex(oid));
+		return -1;
+	}
 
 	if (!tree) {
 		error(_("failed to walk children of tree %s: not found"),
@@ -234,7 +261,8 @@ static int add_tree_entries(struct path_walk_context *ctx,
 				if (m != NOT_MATCHED) {
 					add_path_to_list(ctx, path.buf, type,
 							 &entry.oid,
-							 !(o->flags & UNINTERESTING));
+							 !(o->flags & UNINTERESTING),
+							 depth + 1);
 					push_to_stack(ctx, path.buf);
 				}
 			}
@@ -291,7 +319,7 @@ static int add_tree_entries(struct path_walk_context *ctx,
 
 		o->flags |= SEEN;
 		add_path_to_list(ctx, path.buf, type, &entry.oid,
-				 !(o->flags & UNINTERESTING));
+				 !(o->flags & UNINTERESTING), depth + 1);
 
 		push_to_stack(ctx, path.buf);
 	}
@@ -421,6 +449,7 @@ static int walk_path(struct path_walk_context *ctx,
 		for (size_t i = 0; i < list->oids.nr; i++) {
 			ret |= add_tree_entries(ctx,
 					    expand_path,
+					    list->depth,
 					    &list->oids.oid[i]);
 		}
 	}
@@ -521,19 +550,20 @@ static int setup_pending_objects(struct path_walk_info *info,
 				break;
 			if (pending->path && *pending->path) {
 				char *path = xstrfmt("%s/", pending->path);
-				add_path_to_list(ctx, path, OBJ_TREE, &obj->oid, 1);
+				add_path_to_list(ctx, path, OBJ_TREE, &obj->oid, 1, 0);
 				free(path);
 			} else if (!pending->path || !info->trees) {
 				oid_array_append(&tagged_trees->oids, &obj->oid);
 			} else {
 				add_path_to_list(ctx, root_path, OBJ_TREE,
-						 &obj->oid, 1);
+						 &obj->oid, 1, 0);
 			}
 			break;
 
 		case OBJ_BLOB:
 			if (pending->path)
-				add_path_to_list(ctx, pending->path, OBJ_BLOB, &obj->oid, 1);
+				add_path_to_list(ctx, pending->path, OBJ_BLOB,
+						 &obj->oid, 1, 0);
 			else
 				oid_array_append(&tagged_blobs->oids, &obj->oid);
 			break;
@@ -739,6 +769,8 @@ int walk_objects_by_path(struct path_walk_info *info)
 		.path_stack_pushed = STRSET_INIT,
 		.paths_to_lists = STRMAP_INIT
 	};
+
+	prepare_repo_settings(ctx.repo);
 
 	trace2_region_enter("path-walk", "commit-walk", info->revs->repo);
 
