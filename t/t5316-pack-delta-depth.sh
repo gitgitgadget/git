@@ -107,6 +107,42 @@ test_expect_success '--depth limits depth' '
 	test_cmp expect actual
 '
 
+test_expect_success 'setup for --path-walk depth tests' '
+	git init path-walk &&
+	(
+		cd path-walk &&
+		test_seq 1 1000 >base &&
+		for i in $(test_seq 1 20)
+		do
+			# Edit a different spot each time so that the best
+			# base for each version is the previous one.
+			sed -e "$((i * 40))s/.*/edit $i/" base >tmp &&
+			mv tmp base &&
+			cp base file &&
+			{
+				echo "header" &&
+				cat base
+			} >other &&
+			git add file other &&
+			git commit -q -m $i || return 1
+		done
+	)
+'
+
+test_expect_success '--depth limits depth with --path-walk' '
+	(
+		cd path-walk &&
+		for depth in 3 5
+		do
+			pack=$(git pack-objects --all --path-walk \
+				--depth=$depth --window=10 </dev/null pack) &&
+			echo $depth >expect &&
+			max_chain pack-$pack.pack >actual &&
+			test_cmp expect actual || return 1
+		done
+	)
+'
+
 test_expect_success '--depth=0 disables deltas' '
 	pack=$(git pack-objects --all --depth=0 </dev/null pack) &&
 	echo 0 >expect &&
