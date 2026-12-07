@@ -113,6 +113,10 @@ int walk_objects_by_path(struct path_walk_info *info);
 struct list_objects_filter_options;
 /**
  * Given a set of options for filtering objects, return 1 if the options
- * are compatible with the path-walk API and 0 otherwise.
+ * are compatible with the path-walk API and 0 otherwise. This reads the
+ * patterns of any sparse:oid filter from 'info->revs->repo', so that a
+ * sparse filter that the path-walk cannot use is rejected before walking.
+ * If 'info->revs' or its repository is NULL, sparse filters are rejected.
  */
-int path_walk_filter_compatible(struct list_objects_filter_options *options);
+int path_walk_filter_compatible(const struct path_walk_info *info,
+				struct list_objects_filter_options *options);

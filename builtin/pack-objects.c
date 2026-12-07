@@ -5179,6 +5179,7 @@ int cmd_pack_objects(int argc,
 	struct string_list keep_pack_list = STRING_LIST_INIT_NODUP;
 	struct list_objects_filter_options filter_options =
 		LIST_OBJECTS_FILTER_INIT;
+	struct rev_info revs;
 	struct repo_config_values *cfg = repo_config_values(the_repository);
 
 	struct option pack_objects_options[] = {
@@ -5352,9 +5353,14 @@ int cmd_pack_objects(int argc,
 
 	strvec_push(&rp, "pack-objects");
 
+	repo_init_revisions(the_repository, &revs, NULL);
+
 	if (path_walk) {
 		const char *option = NULL;
-		if (!path_walk_filter_compatible(&filter_options))
+		struct path_walk_info info = PATH_WALK_INFO_INIT;
+
+		info.revs = &revs;
+		if (!path_walk_filter_compatible(&info, &filter_options))
 			option = "--filter";
 
 		if (option) {
@@ -5528,17 +5534,14 @@ int cmd_pack_objects(int argc,
 	} else if (!use_internal_rev_list) {
 		read_object_list_from_stdin();
 	} else {
-		struct rev_info revs;
-
-		repo_init_revisions(the_repository, &revs, NULL);
 		list_objects_filter_copy(&revs.filter, &filter_options);
 		if (exclude_promisor_objects_best_effort) {
 			revs.include_check = is_not_in_promisor_pack;
 			revs.include_check_obj = is_not_in_promisor_pack_obj;
 		}
 		get_object_list(&revs, &rp);
-		release_revisions(&revs);
 	}
+	release_revisions(&revs);
 	cleanup_preferred_base();
 	if (include_tag && nr_result)
 		refs_for_each_tag_ref(get_main_ref_store(the_repository),

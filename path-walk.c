@@ -702,7 +702,13 @@ static int prepare_filters_one(struct path_walk_info *info,
 	case LOFC_SPARSE_OID:
 		if (info) {
 			struct object_id sparse_oid;
-			struct repository *repo = info->revs->repo;
+			struct repository *repo;
+
+			if (!info->revs || !info->revs->repo) {
+				error(_("sparse filter requires a repository"));
+				return 0;
+			}
+			repo = info->revs->repo;
 
 			if (info->pl) {
 				warning(_("sparse filter cannot be combined with existing sparse patterns"));
@@ -763,9 +769,24 @@ static int prepare_filters(struct path_walk_info *info,
 	return 1;
 }
 
-int path_walk_filter_compatible(struct list_objects_filter_options *options)
+int path_walk_filter_compatible(const struct path_walk_info *info,
+				struct list_objects_filter_options *options)
 {
-	return prepare_filters(NULL, options);
+	struct path_walk_info check = PATH_WALK_INFO_INIT;
+	struct list_objects_filter_options copy = LIST_OBJECTS_FILTER_INIT;
+	int ret;
+
+	/*
+	 * Prepare a copy of the filter exactly as walk_objects_by_path()
+	 * would, so that a sparse filter that the walk cannot use is
+	 * rejected before the caller starts walking.
+	 */
+	check.revs = info->revs;
+	list_objects_filter_copy(&copy, options);
+	ret = prepare_filters(&check, &copy);
+	list_objects_filter_release(&copy);
+	path_walk_info_clear(&check);
+	return ret;
 }
 
 /**

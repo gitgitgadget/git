@@ -81,6 +81,9 @@ static int fill_missing_blobs(const char *path UNUSED,
 
 static void reject_unsupported_rev_list_options(struct rev_info *revs)
 {
+	struct path_walk_info info = PATH_WALK_INFO_INIT;
+	info.revs = revs;
+
 	if (revs->diffopt.pickaxe)
 		die(_("'%s' cannot be used with 'git backfill'"),
 		    (revs->diffopt.pickaxe_opts & DIFF_PICKAXE_REGEX) ? "-G" : "-S");
@@ -96,7 +99,7 @@ static void reject_unsupported_rev_list_options(struct rev_info *revs)
 	if (revs->explicit_diff_merges)
 		die(_("'%s' cannot be used with 'git backfill'"),
 		    "--diff-merges");
-	if (!path_walk_filter_compatible(&revs->filter))
+	if (!path_walk_filter_compatible(&info, &revs->filter))
 		die(_("cannot backfill with these filter options"));
 	if (revs->filter.blob_limit_value)
 		die(_("cannot backfill with blob size limits"));
