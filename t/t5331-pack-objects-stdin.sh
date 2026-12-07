@@ -520,4 +520,34 @@ test_expect_success '--stdin-packs with !-delimited pack without follow' '
 	)
 '
 
+test_expect_success '--stdin-packs=follow respects delta attributes for packed objects' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+
+		echo "sub/* -delta" >.gitattributes &&
+		mkdir sub &&
+		test-tool genrandom seed 8192 >sub/a &&
+		cp sub/a sub/b &&
+		echo modified >>sub/b &&
+		git add .gitattributes sub &&
+		git commit -m base &&
+
+		# All objects are in the input pack, so the walk only
+		# provides their names.
+		P=$(echo HEAD | git pack-objects --revs $packdir/pack) &&
+		echo "pack-$P.pack" >in &&
+
+		git pack-objects --stdin-packs=follow --no-reuse-delta \
+			$packdir/pack <in &&
+		rm $packdir/pack-$P.* &&
+
+		printf "%s\n" HEAD:sub/a HEAD:sub/b |
+			git cat-file --batch-check="%(deltabase)" >actual &&
+		printf "%s\n" "$ZERO_OID" "$ZERO_OID" >expect &&
+		test_cmp expect actual
+	)
+'
+
 test_done
