@@ -131,6 +131,16 @@ static void add_path_to_list(struct path_walk_context *ctx,
 }
 
 /*
+ * Like traverse_commit_list(), do not walk trees that fail the
+ * include_check_obj callback of the revision walk.
+ */
+static int tree_is_included(struct rev_info *revs, struct object *obj)
+{
+	return !revs->include_check_obj ||
+	       revs->include_check_obj(obj, revs->include_check_data);
+}
+
+/*
  * Like the revision walk, skip a tree that cannot be read if missing
  * links are ignored, or if it is a promisor object and promisor objects
  * are excluded.
@@ -244,6 +254,9 @@ static int add_tree_entries(struct path_walk_context *ctx,
 			}
 			continue;
 		}
+
+		if (type == OBJ_TREE && !tree_is_included(ctx->revs, o))
+			continue;
 
 		if (ctx->info->pl) {
 			int dtype;
@@ -562,6 +575,8 @@ static int setup_pending_objects(struct path_walk_info *info,
 
 		switch (obj->type) {
 		case OBJ_TREE:
+			if (!tree_is_included(info->revs, obj))
+				break;
 			if (pending->path && *pending->path) {
 				char *path = xstrfmt("%s/", pending->path);
 				add_path_to_list(ctx, path, OBJ_TREE, &obj->oid, 1);
@@ -857,6 +872,8 @@ int walk_objects_by_path(struct path_walk_info *info)
 		}
 
 		if (t->object.flags & SEEN)
+			continue;
+		if (!tree_is_included(info->revs, &t->object))
 			continue;
 		t->object.flags |= SEEN;
 		oid_array_append(&root_tree_list->oids, oid);
