@@ -560,7 +560,13 @@ int cmd_repack(int argc,
 		strvec_push(&cmd.args, "--incremental");
 	}
 
-	if (po_args.filter_options.choice)
+	/*
+	 * With --drop-filtered, filtering applies only to promisor objects
+	 * handled in repack_promisor_objects(). Do not pass --filter to the
+	 * main pack-objects invocation, which repacks locally created
+	 * non-promisor objects that cannot be re-fetched from the remote.
+	 */
+	if (po_args.filter_options.choice && !drop_filtered)
 		strvec_pushf(&cmd.args, "--filter=%s",
 			     expand_list_objects_filter_spec(&po_args.filter_options));
 	else if (filter_to)
