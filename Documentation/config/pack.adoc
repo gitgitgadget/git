@@ -157,7 +157,9 @@ pack.useSparse::
 
 pack.usePathWalk::
 	Enable the `--path-walk` option by default for `git pack-objects`
-	processes. See linkgit:git-pack-objects[1] for full details.
+	processes, including those using `--stdin-packs` as
+	`git repack --geometric` does. See linkgit:git-pack-objects[1]
+	for full details.
 
 pack.preferBitmapTips::
 	Specifies a ref hierarchy (e.g., "refs/heads/"); can be

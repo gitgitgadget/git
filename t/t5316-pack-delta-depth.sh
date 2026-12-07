@@ -143,6 +143,23 @@ test_expect_success '--depth limits depth with --path-walk' '
 	)
 '
 
+test_expect_success '--depth limits depth with --stdin-packs --path-walk' '
+	(
+		cd path-walk &&
+		git repack -adq --no-path-walk &&
+		( cd .git/objects/pack && ls pack-*.pack ) >in &&
+		for depth in 3 5
+		do
+			pack=$(git pack-objects --stdin-packs --path-walk \
+				--no-reuse-delta --depth=$depth --window=10 \
+				pack <in) &&
+			echo $depth >expect &&
+			max_chain pack-$pack.pack >actual &&
+			test_cmp expect actual || return 1
+		done
+	)
+'
+
 test_expect_success '--depth=0 disables deltas' '
 	pack=$(git pack-objects --all --depth=0 </dev/null pack) &&
 	echo 0 >expect &&

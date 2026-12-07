@@ -3958,6 +3958,70 @@ static void show_commit_pack_hint(struct commit *commit, void *data)
 }
 
 /*
+ * The path-walk version of show_object_pack_hint(). In addition to
+ * filling in the namehash, group the objects at each path into a
+ * region for the path-based delta pass.
+ */
+static int add_stdin_packs_path_hints(const char *path,
+				      struct oid_array *oids,
+				      enum object_type type,
+				      void *data)
+{
+	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
+	size_t region_start = to_pack.nr_region_objects;
+
+	for (size_t i = 0; i < oids->nr; i++) {
+		const struct object_id *oid = &oids->oid[i];
+		struct object *o = lookup_object(the_repository, oid);
+		struct object_entry *oe;
+
+		if (o && (o->flags & UNINTERESTING))
+			continue;
+
+		if (mode == STDIN_PACKS_MODE_FOLLOW && type == OBJ_BLOB &&
+		    !odb_has_object(the_repository->objects, oid, 0))
+			continue;
+
+		oe = add_stdin_packs_hint(oid, type, path, mode);
+		if (oe && window)
+			add_region_object(oe - to_pack.objects);
+	}
+
+	add_region(region_start);
+	return 0;
+}
+
+static void stdin_packs_traverse(struct rev_info *revs,
+				 enum stdin_packs_mode *mode)
+{
+	if (path_walk) {
+		struct path_walk_info info = PATH_WALK_INFO_INIT;
+		int ret;
+
+		info.revs = revs;
+		info.path_fn = add_stdin_packs_path_hints;
+		info.path_fn_data = mode;
+
+		trace2_region_enter("pack-objects", "path-walk", revs->repo);
+		ret = walk_objects_by_path(&info);
+		trace2_region_leave("pack-objects", "path-walk", revs->repo);
+
+		path_walk_info_clear(&info);
+
+		if (ret)
+			die(_("failed to pack objects via path-walk"));
+		return;
+	}
+
+	if (prepare_revision_walk(revs))
+		die(_("revision walk setup failed"));
+	traverse_commit_list(revs,
+			     show_commit_pack_hint,
+			     show_object_pack_hint,
+			     mode);
+}
+
+/*
  * stdin_pack_info_kind specifies how a pack specified over stdin
  * should be treated when pack-objects is invoked with --stdin-packs.
  *
@@ -4197,12 +4261,7 @@ static void read_stdin_packs(struct repository *repo,
 	if (rev_list_unpacked)
 		add_unreachable_loose_objects(&revs);
 
-	if (prepare_revision_walk(&revs))
-		die(_("revision walk setup failed"));
-	traverse_commit_list(&revs,
-			     show_commit_pack_hint,
-			     show_object_pack_hint,
-			     &mode);
+	stdin_packs_traverse(&revs, &mode);
 
 	release_revisions(&revs);
 
@@ -5344,7 +5403,7 @@ int cmd_pack_objects(int argc,
 
 	if (path_walk < 0) {
 		if (use_bitmap_index > 0 ||
-		    !use_internal_rev_list)
+		    (!use_internal_rev_list && (!stdin_packs || thin)))
 			path_walk = 0;
 		else if (the_repository->gitdir &&
 			 the_repository->settings.pack_use_path_walk)

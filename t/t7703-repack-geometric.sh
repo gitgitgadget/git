@@ -142,6 +142,44 @@ test_expect_success '--geometric with small- and large-pack rollup' '
 	)
 '
 
+test_expect_success '--geometric with --path-walk' '
+	git init geometric &&
+	test_when_finished "rm -fr geometric" &&
+	(
+		cd geometric &&
+
+		test_commit_bulk --start=1 1 && # 3 objects
+		test_commit_bulk --start=2 1 && # 3 objects
+		test_commit_bulk --start=3 4 && # 12 objects
+		find $objdir/pack -name "*.pack" | sort >before &&
+
+		GIT_TRACE2_EVENT="$(pwd)/trace.txt" \
+			git repack --geometric 2 -d --path-walk &&
+		test_region pack-objects path-walk trace.txt &&
+
+		find $objdir/pack -name "*.pack" | sort >after &&
+		test_line_count = 2 after &&
+		git fsck --connectivity-only
+	)
+'
+
+test_expect_success '--geometric with pack.usePathWalk' '
+	git init geometric &&
+	test_when_finished "rm -fr geometric" &&
+	(
+		cd geometric &&
+
+		test_commit_bulk --start=1 1 &&
+		test_commit_bulk --start=2 1 &&
+		test_commit_bulk --start=3 4 &&
+
+		GIT_TRACE2_EVENT="$(pwd)/trace.txt" \
+			git -c pack.usePathWalk=true repack --geometric 2 -d &&
+		test_region pack-objects path-walk trace.txt &&
+		git fsck --connectivity-only
+	)
+'
+
 test_expect_success '--geometric ignores kept packs' '
 	git init geometric &&
 	test_when_finished "rm -fr geometric" &&
