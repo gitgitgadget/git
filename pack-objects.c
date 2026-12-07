@@ -167,6 +167,7 @@ void clear_packing_data(struct packing_data *pdata)
 	free(pdata->layer);
 	free(pdata->objects);
 	free(pdata->regions);
+	free(pdata->region_objects);
 	free(pdata->tree_depth);
 	pthread_mutex_destroy(&pdata->odb_lock);
 	memset(pdata, 0, sizeof(*pdata));
