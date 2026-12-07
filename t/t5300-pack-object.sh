@@ -787,4 +787,31 @@ test_expect_success PERL_TEST_HELPERS '--path-walk dies instead of writing an in
 	)
 '
 
+test_expect_success '--path-walk reports its delta passes in trace2' '
+	test_when_finished "rm -rf pw-trace trace trace-none" &&
+	git init pw-trace &&
+	test_seq 100 >pw-trace/file &&
+	git -C pw-trace add file &&
+	git -C pw-trace commit -m one &&
+	test_seq 101 >pw-trace/file &&
+	test_seq 102 >pw-trace/copy &&
+	git -C pw-trace add copy &&
+	git -C pw-trace commit -am two &&
+	echo HEAD >in &&
+
+	# The regions are the commits, the root trees, "file", and
+	# "copy". Only "file" has a delta within its region, and only
+	# the window pass can find a delta for "copy".
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -C pw-trace pack-objects \
+		--revs --path-walk --stdout <in >/dev/null &&
+	test_trace2_data_singular pack-objects path-walk/regions 4 <trace &&
+	test_trace2_data_singular pack-objects path-walk/region-objects 7 <trace &&
+	test_trace2_data_singular pack-objects path-walk/deltas 1 <trace &&
+	test_trace2_data_singular pack-objects path-walk/window-deltas 1 <trace &&
+
+	GIT_TRACE2_EVENT="$(pwd)/trace-none" git -C pw-trace pack-objects \
+		--revs --no-path-walk --stdout <in >/dev/null &&
+	test_grep ! "path-walk/" trace-none
+'
+
 test_done

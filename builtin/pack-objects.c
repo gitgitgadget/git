@@ -3667,11 +3667,23 @@ static void ll_find_deltas_by_region(struct object_entry *list,
 	stop_progress(&progress_state);
 }
 
+static intmax_t count_deltas(void)
+{
+	intmax_t nr = 0;
+
+	for (uint32_t i = 0; i < to_pack.nr_objects; i++)
+		if (DELTA(&to_pack.objects[i]))
+			nr++;
+	return nr;
+}
+
 static void prepare_pack(int window, int depth)
 {
 	struct object_entry **delta_list;
 	uint32_t i, nr_deltas;
 	unsigned n;
+	int trace_path_walk = path_walk && trace2_is_enabled();
+	intmax_t nr_deltas_before = 0;
 
 	if (use_delta_islands)
 		resolve_tree_islands(the_repository, progress, &to_pack);
@@ -3692,8 +3704,25 @@ static void prepare_pack(int window, int depth)
 		return;
 
 	if (path_walk) {
+		trace2_region_enter("pack-objects", "path-walk-deltas",
+				    the_repository);
+		if (trace_path_walk)
+			nr_deltas_before = count_deltas();
 		ll_find_deltas_by_region(to_pack.objects, to_pack.regions,
 					 0, to_pack.nr_regions);
+		trace2_region_leave("pack-objects", "path-walk-deltas",
+				    the_repository);
+		if (trace_path_walk) {
+			trace2_data_intmax("pack-objects", the_repository,
+					   "path-walk/regions",
+					   to_pack.nr_regions);
+			trace2_data_intmax("pack-objects", the_repository,
+					   "path-walk/region-objects",
+					   to_pack.nr_region_objects);
+			trace2_data_intmax("pack-objects", the_repository,
+					   "path-walk/deltas",
+					   count_deltas() - nr_deltas_before);
+		}
 
 		/*
 		 * The deltas found above are not yet linked into the
@@ -3704,6 +3733,9 @@ static void prepare_pack(int window, int depth)
 		 */
 		connect_delta_children();
 	}
+
+	if (trace_path_walk)
+		nr_deltas_before = count_deltas();
 
 	ALLOC_ARRAY(delta_list, to_pack.nr_objects);
 	nr_deltas = n = 0;
@@ -3734,6 +3766,11 @@ static void prepare_pack(int window, int depth)
 			die(_("inconsistency with delta count"));
 	}
 	free(delta_list);
+
+	if (trace_path_walk)
+		trace2_data_intmax("pack-objects", the_repository,
+				   "path-walk/window-deltas",
+				   count_deltas() - nr_deltas_before);
 }
 
 static int git_pack_config(const char *k, const char *v,
