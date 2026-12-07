@@ -14,6 +14,7 @@
 #include "odb.h"
 #include "object.h"
 #include "oid-array.h"
+#include "packfile.h"
 #include "path.h"
 #include "prio-queue.h"
 #include "repository.h"
@@ -129,6 +130,23 @@ static void add_path_to_list(struct path_walk_context *ctx,
 	oid_array_append(&list->oids, oid);
 }
 
+/*
+ * Like the revision walk, skip a tree that cannot be read if missing
+ * links are ignored, or if it is a promisor object and promisor objects
+ * are excluded.
+ */
+static int skip_unreadable_tree(struct path_walk_context *ctx,
+				const struct object_id *oid)
+{
+	return ctx->revs->ignore_missing_links ||
+	       (ctx->revs->exclude_promisor_objects &&
+		is_promisor_object(ctx->repo, oid));
+}
+
+/*
+ * Add the entries of the tree to the lists of their paths. Returns 1 if
+ * the tree cannot be read and is skipped, -1 on error, and 0 otherwise.
+ */
 static int add_tree_entries(struct path_walk_context *ctx,
 			    const char *base_path,
 			    struct object_id *oid)
@@ -144,6 +162,8 @@ static int add_tree_entries(struct path_walk_context *ctx,
 		      oid_to_hex(oid));
 		return -1;
 	} else if (repo_parse_tree_gently(ctx->repo, tree, 1)) {
+		if (skip_unreadable_tree(ctx, oid))
+			return 1;
 		error("bad tree object %s", oid_to_hex(oid));
 		return -1;
 	}
@@ -294,6 +314,31 @@ static int path_is_for_direct_objects(const char *path)
 }
 
 /*
+ * Return 1 if add_tree_entries() would skip this tree because it cannot
+ * be read. Use this for trees whose entries the walk does not add.
+ */
+static int tree_is_skipped(struct path_walk_context *ctx,
+			   const struct object_id *oid)
+{
+	struct tree *tree;
+	int was_parsed;
+
+	if (!ctx->revs->ignore_missing_links &&
+	    !ctx->revs->exclude_promisor_objects)
+		return 0;
+
+	tree = lookup_tree(ctx->repo, oid);
+	if (!tree)
+		return 0;
+	was_parsed = tree->object.parsed;
+	if (repo_parse_tree_gently(ctx->repo, tree, 1))
+		return skip_unreadable_tree(ctx, oid);
+	if (!was_parsed)
+		free_tree_buffer(tree);
+	return 0;
+}
+
+/*
  * For each path in paths_to_explore, walk the trees another level
  * and add any found blobs to the batch (but only if they exist and
  * haven't been added yet).
@@ -302,7 +347,7 @@ static int walk_path(struct path_walk_context *ctx,
 		     const char *path)
 {
 	struct type_and_oid_list *list;
-	int ret = 0;
+	int ret = 0, expand_ret = 0;
 
 	list = strmap_get(&ctx->paths_to_lists, path);
 
@@ -358,6 +403,39 @@ static int walk_path(struct path_walk_context *ctx,
 		return 0;
 
 	/*
+	 * Expand tree children, except when the set is directly requested
+	 * _and_ we are otherwise filtering out trees. Do this before
+	 * reporting the trees, and drop the trees that the walk skips
+	 * because it cannot read them. Like the revision walk, which does
+	 * not show such trees, do not pass them to path_fn.
+	 */
+	if (list->type == OBJ_TREE) {
+		int expand = !path_is_for_direct_objects(path) ||
+			     ctx->info->trees;
+		/* Use root path if expanding from tagged/direct trees. */
+		const char *expand_path = !strcmp(path, "/tagged-trees")
+					  ? root_path : path;
+		size_t nr = 0;
+
+		for (size_t i = 0; i < list->oids.nr; i++) {
+			struct object_id *oid = &list->oids.oid[i];
+			int res;
+
+			if (expand)
+				res = add_tree_entries(ctx, expand_path, oid);
+			else
+				res = tree_is_skipped(ctx, oid);
+
+			if (res > 0)
+				continue;
+			if (res < 0)
+				expand_ret = -1;
+			oidcpy(&list->oids.oid[nr++], oid);
+		}
+		list->oids.nr = nr;
+	}
+
+	/*
 	 * Evaluate function pointer on this data, if requested.
 	 * Ignore object type filters for tagged objects (path starts
 	 * with `/`), first for blobs and then other types.
@@ -382,29 +460,15 @@ static int walk_path(struct path_walk_context *ctx,
 			ret = ctx->info->path_fn(path, &filtered, list->type,
 						 ctx->info->path_fn_data);
 		oid_array_clear(&filtered);
-	} else if ((!ctx->info->strict_types && path_is_for_direct_objects(path)) ||
-		   (list->type == OBJ_TREE && ctx->info->trees) ||
-		   (list->type == OBJ_BLOB && ctx->info->blobs) ||
-		   (list->type == OBJ_TAG && ctx->info->tags)) {
+	} else if (list->oids.nr &&
+		   ((!ctx->info->strict_types && path_is_for_direct_objects(path)) ||
+		    (list->type == OBJ_TREE && ctx->info->trees) ||
+		    (list->type == OBJ_BLOB && ctx->info->blobs) ||
+		    (list->type == OBJ_TAG && ctx->info->tags))) {
 		ret = ctx->info->path_fn(path, &list->oids, list->type,
 					ctx->info->path_fn_data);
 	}
-
-	/*
-	 * Expand tree children, except when the set is directly requested
-	 * _and_ we are otherwise filtering out trees.
-	 */
-	if (list->type == OBJ_TREE &&
-	    (!path_is_for_direct_objects(path) || ctx->info->trees)) {
-		/* Use root path if expanding from tagged/direct trees. */
-		const char *expand_path = !strcmp(path, "/tagged-trees")
-					  ? root_path : path;
-		for (size_t i = 0; i < list->oids.nr; i++) {
-			ret |= add_tree_entries(ctx,
-					    expand_path,
-					    &list->oids.oid[i]);
-		}
-	}
+	ret |= expand_ret;
 
 	oid_array_clear(&list->oids);
 	strmap_remove(&ctx->paths_to_lists, path, 1);
