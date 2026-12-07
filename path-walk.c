@@ -193,6 +193,7 @@ static int add_tree_entries(struct path_walk_context *ctx,
 		if (!o) {
 			error(_("failed to find object %s"),
 			      oid_to_hex(&entry.oid));
+			strbuf_release(&path);
 			return -1;
 		}
 
@@ -859,6 +860,10 @@ int walk_objects_by_path(struct path_walk_info *info)
 
 	trace2_data_intmax("path-walk", ctx.repo, "paths", paths_nr);
 	trace2_region_leave("path-walk", "path-walk", info->revs->repo);
+
+	/* An error stops the walk early, leaving paths on the stack. */
+	while ((path = prio_queue_get(&ctx.path_stack)))
+		free(path);
 
 	clear_paths_to_lists(&ctx.paths_to_lists);
 	strset_clear(&ctx.path_stack_pushed);
