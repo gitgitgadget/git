@@ -728,6 +728,36 @@ test_expect_success 'push should not fetch new commit objects' '
 	test_grep "^[?]$COMMIT" objects
 '
 
+for pw in --path-walk --no-path-walk
+do
+	test_expect_success "pack-objects --exclude-promisor-objects-best-effort skips promisor trees ($pw)" '
+		rm -rf repo &&
+		test_when_finished "rm -rf repo" &&
+		git init repo &&
+		mkdir repo/dir &&
+		echo old >repo/dir/file &&
+		git -C repo add dir &&
+		git -C repo commit -m dir &&
+		echo new >repo/file &&
+		git -C repo add file &&
+		git -C repo commit -m file &&
+
+		git -C repo rev-parse HEAD:dir | pack_as_from_promisor &&
+
+		echo HEAD |
+		git -C repo pack-objects --revs --stdout $pw \
+			--exclude-promisor-objects-best-effort >out.pack &&
+		git index-pack -o out.idx out.pack &&
+		git show-index <out.idx >index &&
+		cut -d" " -f2 index >actual &&
+		git -C repo rev-parse HEAD HEAD~1 HEAD^{tree} HEAD~1^{tree} \
+			HEAD:file >expect &&
+		sort expect >expect.sorted &&
+		sort actual >actual.sorted &&
+		test_cmp expect.sorted actual.sorted
+	'
+done
+
 test_expect_success 'setup for promisor.quiet tests' '
 	rm -rf server &&
 	test_create_repo server &&

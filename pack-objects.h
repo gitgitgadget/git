@@ -121,8 +121,8 @@ struct object_entry {
 };
 
 /**
- * A packing region is a section of the packing_data.objects array
- * as given by a starting index and a number of elements.
+ * A packing region is a section of the packing_data.region_objects
+ * array as given by a starting index and a number of elements.
  */
 struct packing_region {
 	size_t start;
@@ -136,6 +136,10 @@ struct packing_data {
 
 	struct packing_region *regions;
 	size_t nr_regions, nr_regions_alloc;
+
+	/* Positions within 'objects', grouped by region. */
+	uint32_t *region_objects;
+	size_t nr_region_objects, nr_region_objects_alloc;
 
 	int32_t *index;
 	uint32_t index_size;

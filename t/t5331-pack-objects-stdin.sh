@@ -78,6 +78,15 @@ test_expect_success '--stdin-packs is incompatible with --revs' '
 	)
 '
 
+test_expect_success '--stdin-packs is incompatible with --thin' '
+	(
+		cd stdin-packs &&
+		test_must_fail git -c pack.usePathWalk=true pack-objects \
+			--stdin-packs --thin --stdout </dev/null 2>err &&
+		test_grep "cannot use internal rev list with --stdin-packs" err
+	)
+'
+
 test_expect_success '--stdin-packs with loose objects' '
 	(
 		cd stdin-packs &&
@@ -379,6 +388,8 @@ test_expect_success '--stdin-packs does not perform backfill fetch' '
 '
 
 stdin_packs__follow_with_only () {
+	pw=$1 &&
+	shift &&
 	rm -fr stdin_packs__follow_with_only &&
 	git init stdin_packs__follow_with_only &&
 	(
@@ -399,21 +410,24 @@ stdin_packs__follow_with_only () {
 		done &&
 
 		( cd $packdir && ls pack-*.pack ) >in &&
-		git pack-objects --stdin-packs=follow --stdout >/dev/null <in
+		git pack-objects --stdin-packs=follow $pw --stdout >/dev/null <in
 	)
 }
 
-test_expect_success '--stdin-packs=follow tolerates missing blobs' '
-	stdin_packs__follow_with_only HEAD HEAD^{tree}
-'
+for pw in --path-walk --no-path-walk
+do
+	test_expect_success "--stdin-packs=follow tolerates missing blobs ($pw)" '
+		stdin_packs__follow_with_only $pw HEAD HEAD^{tree}
+	'
 
-test_expect_success '--stdin-packs=follow tolerates missing trees' '
-	stdin_packs__follow_with_only HEAD HEAD:B.t
-'
+	test_expect_success "--stdin-packs=follow tolerates missing trees ($pw)" '
+		stdin_packs__follow_with_only $pw HEAD HEAD:B.t
+	'
 
-test_expect_success '--stdin-packs=follow tolerates missing commits' '
-	stdin_packs__follow_with_only HEAD HEAD^{tree}
-'
+	test_expect_success "--stdin-packs=follow tolerates missing commits ($pw)" '
+		stdin_packs__follow_with_only $pw HEAD HEAD^{tree}
+	'
+done
 
 test_expect_success '--stdin-packs=follow with open-excluded packs' '
 	test_when_finished "rm -fr repo" &&
@@ -519,5 +533,183 @@ test_expect_success '--stdin-packs with !-delimited pack without follow' '
 		test_cmp expect actual
 	)
 '
+
+for mode in --stdin-packs --stdin-packs=follow
+do
+	test_expect_success "$mode with --path-walk" '
+		test_when_finished "rm -rf repo" &&
+		git init repo &&
+		(
+			cd repo &&
+			git config set maintenance.auto false &&
+
+			mkdir dir &&
+			for i in 1 2 3
+			do
+				test_seq $i 100 >file &&
+				test_seq $i 200 >dir/file &&
+				git add file dir &&
+				test_tick &&
+				git commit -q -m $i &&
+				echo HEAD | git pack-objects --revs --incremental \
+					$packdir/pack || return 1
+			done &&
+
+			( cd $packdir && ls pack-*.pack ) >in &&
+			test_line_count = 3 in &&
+			git rev-list --objects --no-object-names --all >expect.raw &&
+			sort expect.raw >expect &&
+
+			P=$(git pack-objects $mode --path-walk --no-reuse-delta \
+				--threads=1 --progress $packdir/pack <in 2>err) &&
+			test_grep "Compressing objects by path" err &&
+			objects_in_packs $P >actual &&
+			test_cmp expect actual &&
+			git verify-pack $packdir/pack-$P.idx
+		)
+	'
+done
+
+for pw in --path-walk --no-path-walk
+do
+	test_expect_success "--stdin-packs=follow stops at excluded-closed subtrees ($pw)" '
+		test_when_finished "rm -rf repo" &&
+		git init repo &&
+		(
+			cd repo &&
+
+			mkdir dir &&
+			echo old >dir/file &&
+			git add dir &&
+			test_tick &&
+			git commit -m dir &&
+			echo new >file &&
+			git add file &&
+			test_tick &&
+			git commit -m file &&
+			test_commit other &&
+
+			# The excluded-closed pack has dir/, but not its blob,
+			# which is unreachable through any other pack.
+			git rev-parse HEAD:dir >in.x &&
+			X=$(git pack-objects $packdir/pack <in.x) &&
+			git rev-parse HEAD~1 HEAD~1^{tree} HEAD~1:file >in.i &&
+			I=$(git pack-objects $packdir/pack <in.i) &&
+			git rev-parse HEAD >in.o &&
+			O=$(git pack-objects $packdir/pack <in.o) &&
+
+			P=$(git pack-objects --stdin-packs=follow $pw \
+				$packdir/pack <<-EOF
+			pack-$I.pack
+			!pack-$O.pack
+			^pack-$X.pack
+			EOF
+			) &&
+
+			git rev-parse HEAD~2 HEAD~2^{tree} HEAD~1 HEAD~1^{tree} \
+				HEAD~1:file HEAD^{tree} HEAD:other.t >expect.raw &&
+			sort expect.raw >expect &&
+			objects_in_packs $P >actual &&
+			test_cmp expect actual
+		)
+	'
+
+	test_expect_success "--stdin-packs=follow stops at excluded-closed root trees ($pw)" '
+		test_when_finished "rm -rf repo" &&
+		git init repo &&
+		(
+			cd repo &&
+
+			test_commit base &&
+			git commit --allow-empty -m empty &&
+
+			# The excluded-closed pack has the root tree of both
+			# commits, but not its blob.
+			git rev-parse HEAD^{tree} >in.x &&
+			X=$(git pack-objects $packdir/pack <in.x) &&
+			git rev-parse HEAD >in.i &&
+			I=$(git pack-objects $packdir/pack <in.i) &&
+			git rev-parse HEAD~1 >in.o &&
+			O=$(git pack-objects $packdir/pack <in.o) &&
+
+			P=$(git pack-objects --stdin-packs=follow $pw \
+				$packdir/pack <<-EOF
+			pack-$I.pack
+			!pack-$O.pack
+			^pack-$X.pack
+			EOF
+			) &&
+
+			git rev-parse HEAD >expect &&
+			objects_in_packs $P >actual &&
+			test_cmp expect actual
+		)
+	'
+
+	test_expect_success "--stdin-packs=follow stops at excluded-closed tagged trees ($pw)" '
+		test_when_finished "rm -rf repo" &&
+		git init repo &&
+		(
+			cd repo &&
+
+			test_commit base &&
+			git tag -a -m tree tree-tag HEAD^{tree} &&
+
+			# The excluded-closed pack has the tagged tree, but
+			# not its blob.
+			git rev-parse HEAD^{tree} >in.x &&
+			X=$(git pack-objects $packdir/pack <in.x) &&
+			git rev-parse tree-tag >in.i &&
+			I=$(git pack-objects $packdir/pack <in.i) &&
+			git rev-parse HEAD >in.o &&
+			O=$(git pack-objects $packdir/pack <in.o) &&
+
+			P=$(git pack-objects --stdin-packs=follow $pw \
+				$packdir/pack <<-EOF
+			pack-$I.pack
+			!pack-$O.pack
+			^pack-$X.pack
+			EOF
+			) &&
+
+			git rev-parse tree-tag >expect &&
+			objects_in_packs $P >actual &&
+			test_cmp expect actual
+		)
+	'
+done
+
+for pw in --path-walk --no-path-walk
+do
+	test_expect_success "--stdin-packs=follow respects delta attributes for packed objects ($pw)" '
+		test_when_finished "rm -rf repo" &&
+		git init repo &&
+		(
+			cd repo &&
+
+			echo "sub/* -delta" >.gitattributes &&
+			mkdir sub &&
+			test-tool genrandom seed 8192 >sub/a &&
+			cp sub/a sub/b &&
+			echo modified >>sub/b &&
+			git add .gitattributes sub &&
+			git commit -m base &&
+
+			# All objects are in the input pack, so the walk only
+			# provides their names.
+			P=$(echo HEAD | git pack-objects --revs $packdir/pack) &&
+			echo "pack-$P.pack" >in &&
+
+			git pack-objects --stdin-packs=follow $pw --no-reuse-delta \
+				$packdir/pack <in &&
+			rm $packdir/pack-$P.* &&
+
+			printf "%s\n" HEAD:sub/a HEAD:sub/b |
+				git cat-file --batch-check="%(deltabase)" >actual &&
+			printf "%s\n" "$ZERO_OID" "$ZERO_OID" >expect &&
+			test_cmp expect actual
+		)
+	'
+done
 
 test_done

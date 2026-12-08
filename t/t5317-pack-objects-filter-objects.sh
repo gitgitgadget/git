@@ -445,6 +445,40 @@ test_expect_success 'verify sparse:oid=oid-ish' '
 	test_cmp expected observed
 '
 
+test_expect_success 'non-cone sparse:oid turns off --path-walk before walking' '
+	git -C r4 ls-files -s dir1/sparse1 dir1/sparse2 >ls_files_result &&
+	test_parse_ls_files_stage_oids <ls_files_result |
+	sort >expected &&
+
+	git -C r4 pack-objects --revs --stdout --path-walk \
+		--filter=sparse:oid=main:pattern >filter.pack 2>err <<-EOF &&
+	HEAD
+	EOF
+	test_grep "sparse filter is not cone-mode compatible" err &&
+	test_grep "cannot use --filter with --path-walk" err &&
+	git -C r4 index-pack ../filter.pack &&
+
+	git -C r4 verify-pack -v ../filter.pack >verify_result &&
+	grep blob verify_result |
+	parse_verify_pack_blob_oid |
+	sort >observed &&
+
+	test_cmp expected observed
+'
+
+test_expect_success 'non-cone sparse:oid keeps the rest of a combined filter' '
+	git -C r4 pack-objects --revs --stdout --path-walk \
+		--filter=combine:blob:none+sparse:oid=main:pattern \
+		>filter.pack 2>err <<-EOF &&
+	HEAD
+	EOF
+	test_grep "cannot use --filter with --path-walk" err &&
+	git -C r4 index-pack ../filter.pack &&
+
+	git -C r4 verify-pack -v ../filter.pack >verify_result &&
+	! grep blob verify_result
+'
+
 # Delete some loose objects and use pack-objects, but WITHOUT any filtering.
 # This models previously omitted objects that we did not receive.
 

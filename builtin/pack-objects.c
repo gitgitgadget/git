@@ -986,6 +986,31 @@ static void compute_layer_order(struct object_entry **wo, unsigned int *wo_end)
 	}
 }
 
+/*
+ * Fully connect delta_child/delta_sibling network.
+ * Make sure delta_sibling is sorted in the original
+ * recency order.
+ */
+static void connect_delta_children(void)
+{
+	struct object_entry *objects = to_pack.objects;
+	unsigned int i;
+
+	for (i = 0; i < to_pack.nr_objects; i++) {
+		SET_DELTA_CHILD(&objects[i], NULL);
+		SET_DELTA_SIBLING(&objects[i], NULL);
+	}
+
+	for (i = to_pack.nr_objects; i > 0;) {
+		struct object_entry *e = &objects[--i];
+		if (!DELTA(e))
+			continue;
+		/* Mark me as the first child */
+		e->delta_sibling_idx = DELTA(e)->delta_child_idx;
+		SET_DELTA_CHILD(DELTA(e), e);
+	}
+}
+
 static struct object_entry **compute_write_order(void)
 {
 	uint32_t max_layers = 1;
@@ -997,23 +1022,9 @@ static struct object_entry **compute_write_order(void)
 	for (i = 0; i < to_pack.nr_objects; i++) {
 		objects[i].tagged = 0;
 		objects[i].filled = 0;
-		SET_DELTA_CHILD(&objects[i], NULL);
-		SET_DELTA_SIBLING(&objects[i], NULL);
 	}
 
-	/*
-	 * Fully connect delta_child/delta_sibling network.
-	 * Make sure delta_sibling is sorted in the original
-	 * recency order.
-	 */
-	for (i = to_pack.nr_objects; i > 0;) {
-		struct object_entry *e = &objects[--i];
-		if (!DELTA(e))
-			continue;
-		/* Mark me as the first child */
-		e->delta_sibling_idx = DELTA(e)->delta_child_idx;
-		SET_DELTA_CHILD(DELTA(e), e);
-	}
+	connect_delta_children();
 
 	/*
 	 * Mark objects that are at the tip of tags.
@@ -3423,6 +3434,32 @@ static int should_attempt_deltas(struct object_entry *entry)
 	return 1;
 }
 
+static void add_region_object(uint32_t pos)
+{
+	ALLOC_GROW(to_pack.region_objects,
+		   to_pack.nr_region_objects + 1,
+		   to_pack.nr_region_objects_alloc);
+	to_pack.region_objects[to_pack.nr_region_objects++] = pos;
+}
+
+/*
+ * Group the positions added to 'region_objects' since 'start' into a
+ * new region, if there are any.
+ */
+static void add_region(size_t start)
+{
+	if (start == to_pack.nr_region_objects)
+		return;
+
+	ALLOC_GROW(to_pack.regions,
+		   to_pack.nr_regions + 1,
+		   to_pack.nr_regions_alloc);
+
+	to_pack.regions[to_pack.nr_regions].start = start;
+	to_pack.regions[to_pack.nr_regions].nr = to_pack.nr_region_objects - start;
+	to_pack.nr_regions++;
+}
+
 static void find_deltas_for_region(struct object_entry *list,
 				   struct packing_region *region,
 				   unsigned int *processed)
@@ -3432,7 +3469,8 @@ static void find_deltas_for_region(struct object_entry *list,
 
 	ALLOC_ARRAY(delta_list, region->nr);
 	for (size_t i = 0; i < region->nr; i++) {
-		struct object_entry *entry = list + region->start + i;
+		uint32_t pos = to_pack.region_objects[region->start + i];
+		struct object_entry *entry = list + pos;
 		if (should_attempt_deltas(entry))
 			delta_list[delta_list_nr++] = entry;
 	}
@@ -3629,11 +3667,23 @@ static void ll_find_deltas_by_region(struct object_entry *list,
 	stop_progress(&progress_state);
 }
 
+static intmax_t count_deltas(void)
+{
+	intmax_t nr = 0;
+
+	for (uint32_t i = 0; i < to_pack.nr_objects; i++)
+		if (DELTA(&to_pack.objects[i]))
+			nr++;
+	return nr;
+}
+
 static void prepare_pack(int window, int depth)
 {
 	struct object_entry **delta_list;
 	uint32_t i, nr_deltas;
 	unsigned n;
+	int trace_path_walk = path_walk && trace2_is_enabled();
+	intmax_t nr_deltas_before = 0;
 
 	if (use_delta_islands)
 		resolve_tree_islands(the_repository, progress, &to_pack);
@@ -3653,9 +3703,39 @@ static void prepare_pack(int window, int depth)
 	if (!to_pack.nr_objects || !window || !depth)
 		return;
 
-	if (path_walk)
+	if (path_walk) {
+		trace2_region_enter("pack-objects", "path-walk-deltas",
+				    the_repository);
+		if (trace_path_walk)
+			nr_deltas_before = count_deltas();
 		ll_find_deltas_by_region(to_pack.objects, to_pack.regions,
 					 0, to_pack.nr_regions);
+		trace2_region_leave("pack-objects", "path-walk-deltas",
+				    the_repository);
+		if (trace_path_walk) {
+			trace2_data_intmax("pack-objects", the_repository,
+					   "path-walk/regions",
+					   to_pack.nr_regions);
+			trace2_data_intmax("pack-objects", the_repository,
+					   "path-walk/region-objects",
+					   to_pack.nr_region_objects);
+			trace2_data_intmax("pack-objects", the_repository,
+					   "path-walk/deltas",
+					   count_deltas() - nr_deltas_before);
+		}
+
+		/*
+		 * The deltas found above are not yet linked into the
+		 * delta_child network, so find_deltas() would not see
+		 * them when it calls check_delta_limit() and could make
+		 * a chain longer than --depth by giving one of their
+		 * bases a delta of its own.
+		 */
+		connect_delta_children();
+	}
+
+	if (trace_path_walk)
+		nr_deltas_before = count_deltas();
 
 	ALLOC_ARRAY(delta_list, to_pack.nr_objects);
 	nr_deltas = n = 0;
@@ -3686,6 +3766,11 @@ static void prepare_pack(int window, int depth)
 			die(_("inconsistency with delta count"));
 	}
 	free(delta_list);
+
+	if (trace_path_walk)
+		trace2_data_intmax("pack-objects", the_repository,
+				   "path-walk/window-deltas",
+				   count_deltas() - nr_deltas_before);
 }
 
 static int git_pack_config(const char *k, const char *v,
@@ -3851,35 +3936,57 @@ static int add_object_entry_from_pack(const struct object_id *oid,
 	return 0;
 }
 
+/*
+ * Fill in the name hash and delta attributes of an object reached by the
+ * walk over --stdin-packs, adding it to the packing list first in "follow"
+ * mode. Returns the packing list entry, or NULL if the object is not being
+ * packed.
+ */
+static struct object_entry *add_stdin_packs_hint(const struct object_id *oid,
+						 enum object_type type,
+						 const char *name,
+						 enum stdin_packs_mode mode)
+{
+	struct object_entry *oe;
+
+	if (mode == STDIN_PACKS_MODE_FOLLOW)
+		add_object_entry(oid, type, name, 0);
+
+	oe = packlist_find(&to_pack, oid);
+	if (!oe || type == OBJ_COMMIT)
+		return oe;
+
+	/*
+	 * Our 'to_pack' list was constructed by iterating all
+	 * objects packed in included packs, and so doesn't have
+	 * a non-zero hash field that you would typically pick
+	 * up during a reachability traversal. In "follow" mode,
+	 * add_object_entry() does not fill it in either, since
+	 * the object is already in the list.
+	 *
+	 * Make a best-effort attempt to fill in the ->hash and
+	 * ->no_try_delta fields here in order to perhaps
+	 * improve the delta selection process.
+	 */
+	oe->hash = pack_name_hash_fn(name);
+	oe->no_try_delta = name && no_try_delta(name);
+
+	if (mode != STDIN_PACKS_MODE_FOLLOW)
+		stdin_packs_hints_nr++;
+
+	return oe;
+}
+
 static void show_object_pack_hint(struct object *object, const char *name,
 				  void *data)
 {
 	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
-	if (mode == STDIN_PACKS_MODE_FOLLOW) {
-		if (object->type == OBJ_BLOB &&
-		    !odb_has_object(the_repository->objects, &object->oid, 0))
-			return;
-		add_object_entry(&object->oid, object->type, name, 0);
-	} else {
-		struct object_entry *oe = packlist_find(&to_pack, &object->oid);
-		if (!oe)
-			return;
 
-		/*
-		 * Our 'to_pack' list was constructed by iterating all
-		 * objects packed in included packs, and so doesn't have
-		 * a non-zero hash field that you would typically pick
-		 * up during a reachability traversal.
-		 *
-		 * Make a best-effort attempt to fill in the ->hash and
-		 * ->no_try_delta fields here in order to perhaps
-		 * improve the delta selection process.
-		 */
-		oe->hash = pack_name_hash_fn(name);
-		oe->no_try_delta = name && no_try_delta(name);
+	if (mode == STDIN_PACKS_MODE_FOLLOW && object->type == OBJ_BLOB &&
+	    !odb_has_object(the_repository->objects, &object->oid, 0))
+		return;
 
-		stdin_packs_hints_nr++;
-	}
+	add_stdin_packs_hint(&object->oid, object->type, name, mode);
 }
 
 static void show_commit_pack_hint(struct commit *commit, void *data)
@@ -3893,6 +4000,76 @@ static void show_commit_pack_hint(struct commit *commit, void *data)
 
 	/* nothing to do; commits don't have a namehash */
 
+}
+
+/*
+ * The path-walk version of show_object_pack_hint(). In addition to
+ * filling in the namehash, group the objects at each path into a
+ * region for the path-based delta pass.
+ */
+static int add_stdin_packs_path_hints(const char *path,
+				      struct oid_array *oids,
+				      enum object_type type,
+				      void *data)
+{
+	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
+	size_t region_start = to_pack.nr_region_objects;
+
+	for (size_t i = 0; i < oids->nr; i++) {
+		const struct object_id *oid = &oids->oid[i];
+		struct object *o = lookup_object(the_repository, oid);
+		struct object_entry *oe;
+
+		/* traverse_commit_list() would not show these. */
+		if (o && (o->flags & UNINTERESTING))
+			continue;
+
+		/*
+		 * Unlike the revision walk, the path-walk reports trees
+		 * before trying to read them.
+		 */
+		if (mode == STDIN_PACKS_MODE_FOLLOW && type != OBJ_COMMIT &&
+		    !odb_has_object(the_repository->objects, oid, 0))
+			continue;
+
+		/* Commits have no namehash, but may delta each other. */
+		oe = add_stdin_packs_hint(oid, type, path, mode);
+		if (oe && window)
+			add_region_object(oe - to_pack.objects);
+	}
+
+	add_region(region_start);
+	return 0;
+}
+
+static void stdin_packs_traverse(struct rev_info *revs,
+				 enum stdin_packs_mode *mode)
+{
+	if (path_walk) {
+		struct path_walk_info info = PATH_WALK_INFO_INIT;
+		int ret;
+
+		info.revs = revs;
+		info.path_fn = add_stdin_packs_path_hints;
+		info.path_fn_data = mode;
+
+		trace2_region_enter("pack-objects", "path-walk", revs->repo);
+		ret = walk_objects_by_path(&info);
+		trace2_region_leave("pack-objects", "path-walk", revs->repo);
+
+		path_walk_info_clear(&info);
+
+		if (ret)
+			die(_("failed to pack objects via path-walk"));
+		return;
+	}
+
+	if (prepare_revision_walk(revs))
+		die(_("revision walk setup failed"));
+	traverse_commit_list(revs,
+			     show_commit_pack_hint,
+			     show_object_pack_hint,
+			     mode);
 }
 
 /*
@@ -4135,12 +4312,7 @@ static void read_stdin_packs(struct repository *repo,
 	if (rev_list_unpacked)
 		add_unreachable_loose_objects(&revs);
 
-	if (prepare_revision_walk(&revs))
-		die(_("revision walk setup failed"));
-	traverse_commit_list(&revs,
-			     show_commit_pack_hint,
-			     show_object_pack_hint,
-			     &mode);
+	stdin_packs_traverse(&revs, &mode);
 
 	release_revisions(&revs);
 
@@ -4796,6 +4968,7 @@ static int add_objects_by_path(const char *path,
 {
 	size_t oe_start = to_pack.nr_objects;
 	size_t oe_end;
+	size_t region_start;
 	unsigned int *processed = data;
 
 	/*
@@ -4853,13 +5026,10 @@ static int add_objects_by_path(const char *path,
 	if (oe_end == oe_start || !window)
 		return 0;
 
-	ALLOC_GROW(to_pack.regions,
-		   to_pack.nr_regions + 1,
-		   to_pack.nr_regions_alloc);
-
-	to_pack.regions[to_pack.nr_regions].start = oe_start;
-	to_pack.regions[to_pack.nr_regions].nr = oe_end - oe_start;
-	to_pack.nr_regions++;
+	region_start = to_pack.nr_region_objects;
+	for (size_t pos = oe_start; pos < oe_end; pos++)
+		add_region_object(pos);
+	add_region(region_start);
 
 	*processed += oids->nr;
 	display_progress(progress_state, *processed);
@@ -4962,14 +5132,16 @@ static void get_object_list(struct rev_info *revs, struct strvec *argv)
 	if (!fn_show_object)
 		fn_show_object = show_object;
 
+	/*
+	 * Do not fall back to the revision walk if the path-walk fails:
+	 * it has already consumed the commits in 'revs', marked objects
+	 * as SEEN, and added some of them to the pack, so the revision
+	 * walk would silently write an incomplete pack.
+	 */
 	if (path_walk) {
-		if (get_object_list_path_walk(revs)) {
-			warning(_("failed to pack objects via path-walk"));
-			path_walk = 0;
-		}
-	}
-
-	if (!path_walk) {
+		if (get_object_list_path_walk(revs))
+			die(_("failed to pack objects via path-walk"));
+	} else {
 		if (prepare_revision_walk(revs))
 			die(_("revision walk setup failed"));
 		mark_edges_uninteresting(revs, show_edge, sparse);
@@ -5280,8 +5452,12 @@ int cmd_pack_objects(int argc,
 		usage_with_options(pack_usage, pack_objects_options);
 
 	if (path_walk < 0) {
+		/*
+		 * --stdin-packs cannot make thin packs; leave that to die
+		 * below instead of ignoring --thin.
+		 */
 		if (use_bitmap_index > 0 ||
-		    !use_internal_rev_list)
+		    (!use_internal_rev_list && (!stdin_packs || thin)))
 			path_walk = 0;
 		else if (the_repository->gitdir &&
 			 the_repository->settings.pack_use_path_walk)
@@ -5309,7 +5485,7 @@ int cmd_pack_objects(int argc,
 
 	if (path_walk) {
 		const char *option = NULL;
-		if (!path_walk_filter_compatible(&filter_options))
+		if (!path_walk_filter_compatible(the_repository, &filter_options))
 			option = "--filter";
 
 		if (option) {

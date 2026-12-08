@@ -14,8 +14,10 @@
 #include "odb.h"
 #include "object.h"
 #include "oid-array.h"
+#include "packfile.h"
 #include "path.h"
 #include "prio-queue.h"
+#include "repo-settings.h"
 #include "repository.h"
 #include "revision.h"
 #include "string-list.h"
@@ -31,6 +33,16 @@ struct type_and_oid_list {
 	enum object_type type;
 	struct oid_array oids;
 	int maybe_interesting;
+
+	/*
+	 * The number of trees above the objects in this list, counted
+	 * like traverse_commit_list() does for core.maxTreeDepth. If
+	 * objects at different depths share a path, which only happens
+	 * with a tree entry name that contains a slash, keep the
+	 * smallest depth so the walk is never stricter than the
+	 * revision walk.
+	 */
+	int depth;
 };
 
 #define TYPE_AND_OID_LIST_INIT { \
@@ -115,22 +127,37 @@ static void add_path_to_list(struct path_walk_context *ctx,
 			     const char *path,
 			     enum object_type type,
 			     struct object_id *oid,
-			     int interesting)
+			     int interesting,
+			     int depth)
 {
 	struct type_and_oid_list *list = strmap_get(&ctx->paths_to_lists, path);
 
 	if (!list) {
 		CALLOC_ARRAY(list, 1);
 		list->type = type;
+		list->depth = depth;
 		strmap_put(&ctx->paths_to_lists, path, list);
+	} else if (depth < list->depth) {
+		list->depth = depth;
 	}
 
 	list->maybe_interesting |= interesting;
 	oid_array_append(&list->oids, oid);
 }
 
+/*
+ * Like traverse_commit_list(), do not walk trees that fail the
+ * include_check_obj callback of the revision walk.
+ */
+static int tree_is_included(struct rev_info *revs, struct object *obj)
+{
+	return !revs->include_check_obj ||
+	       revs->include_check_obj(obj, revs->include_check_data);
+}
+
 static int add_tree_entries(struct path_walk_context *ctx,
 			    const char *base_path,
+			    int depth,
 			    struct object_id *oid)
 {
 	struct tree_desc desc;
@@ -139,11 +166,26 @@ static int add_tree_entries(struct path_walk_context *ctx,
 	size_t base_len;
 	struct tree *tree = lookup_tree(ctx->repo, oid);
 
+	/*
+	 * Like traverse_commit_list(), do not check the depth of
+	 * UNINTERESTING trees, which the revision walk does not walk.
+	 */
+	if (depth > ctx->repo->settings.max_allowed_tree_depth &&
+	    !(tree && (tree->object.flags & UNINTERESTING))) {
+		error(_("exceeded maximum allowed tree depth at tree %s"),
+		      oid_to_hex(oid));
+		return -1;
+	}
+
 	if (!tree) {
 		error(_("failed to walk children of tree %s: not found"),
 		      oid_to_hex(oid));
 		return -1;
 	} else if (repo_parse_tree_gently(ctx->repo, tree, 1)) {
+		if (ctx->revs->ignore_missing_links ||
+		    (ctx->revs->exclude_promisor_objects &&
+		     is_promisor_object(ctx->repo, oid)))
+			return 0;
 		error("bad tree object %s", oid_to_hex(oid));
 		return -1;
 	}
@@ -178,6 +220,7 @@ static int add_tree_entries(struct path_walk_context *ctx,
 		if (!o) {
 			error(_("failed to find object %s"),
 			      oid_to_hex(&entry.oid));
+			strbuf_release(&path);
 			return -1;
 		}
 
@@ -218,12 +261,16 @@ static int add_tree_entries(struct path_walk_context *ctx,
 				if (m != NOT_MATCHED) {
 					add_path_to_list(ctx, path.buf, type,
 							 &entry.oid,
-							 !(o->flags & UNINTERESTING));
+							 !(o->flags & UNINTERESTING),
+							 depth + 1);
 					push_to_stack(ctx, path.buf);
 				}
 			}
 			continue;
 		}
+
+		if (type == OBJ_TREE && !tree_is_included(ctx->revs, o))
+			continue;
 
 		if (ctx->info->pl) {
 			int dtype;
@@ -272,7 +319,7 @@ static int add_tree_entries(struct path_walk_context *ctx,
 
 		o->flags |= SEEN;
 		add_path_to_list(ctx, path.buf, type, &entry.oid,
-				 !(o->flags & UNINTERESTING));
+				 !(o->flags & UNINTERESTING), depth + 1);
 
 		push_to_stack(ctx, path.buf);
 	}
@@ -402,6 +449,7 @@ static int walk_path(struct path_walk_context *ctx,
 		for (size_t i = 0; i < list->oids.nr; i++) {
 			ret |= add_tree_entries(ctx,
 					    expand_path,
+					    list->depth,
 					    &list->oids.oid[i]);
 		}
 	}
@@ -498,21 +546,24 @@ static int setup_pending_objects(struct path_walk_info *info,
 
 		switch (obj->type) {
 		case OBJ_TREE:
+			if (!tree_is_included(info->revs, obj))
+				break;
 			if (pending->path && *pending->path) {
 				char *path = xstrfmt("%s/", pending->path);
-				add_path_to_list(ctx, path, OBJ_TREE, &obj->oid, 1);
+				add_path_to_list(ctx, path, OBJ_TREE, &obj->oid, 1, 0);
 				free(path);
 			} else if (!pending->path || !info->trees) {
 				oid_array_append(&tagged_trees->oids, &obj->oid);
 			} else {
 				add_path_to_list(ctx, root_path, OBJ_TREE,
-						 &obj->oid, 1);
+						 &obj->oid, 1, 0);
 			}
 			break;
 
 		case OBJ_BLOB:
 			if (pending->path)
-				add_path_to_list(ctx, pending->path, OBJ_BLOB, &obj->oid, 1);
+				add_path_to_list(ctx, pending->path, OBJ_BLOB,
+						 &obj->oid, 1, 0);
 			else
 				oid_array_append(&tagged_blobs->oids, &obj->oid);
 			break;
@@ -571,7 +622,8 @@ static int setup_pending_objects(struct path_walk_info *info,
 	return 0;
 }
 
-static int prepare_filters_one(struct path_walk_info *info,
+static int prepare_filters_one(struct repository *repo,
+			       struct path_walk_info *info,
 			       struct list_objects_filter_options *options)
 {
 	switch (options->choice) {
@@ -579,21 +631,17 @@ static int prepare_filters_one(struct path_walk_info *info,
 		return 1;
 
 	case LOFC_BLOB_NONE:
-		if (info) {
-			info->blobs = 0;
-			list_objects_filter_release(options);
-		}
+		info->blobs = 0;
+		list_objects_filter_release(options);
 		return 1;
 
 	case LOFC_BLOB_LIMIT:
-		if (info) {
-			if (!options->blob_limit_value)
-				info->blobs = 0;
-			else if (!info->blob_limit ||
-				 info->blob_limit > options->blob_limit_value)
-				info->blob_limit = options->blob_limit_value;
-			list_objects_filter_release(options);
-		}
+		if (!options->blob_limit_value)
+			info->blobs = 0;
+		else if (!info->blob_limit ||
+			 info->blob_limit > options->blob_limit_value)
+			info->blob_limit = options->blob_limit_value;
+		list_objects_filter_release(options);
 		return 1;
 
 	case LOFC_TREE_DEPTH:
@@ -602,66 +650,60 @@ static int prepare_filters_one(struct path_walk_info *info,
 			      options->tree_exclude_depth);
 			return 0;
 		}
-		if (info) {
-			info->trees = 0;
-			info->blobs = 0;
-		}
+		info->trees = 0;
+		info->blobs = 0;
 		return 1;
 
 	case LOFC_OBJECT_TYPE:
-		if (info) {
-			info->commits &= options->object_type == OBJ_COMMIT;
-			info->tags &= options->object_type == OBJ_TAG;
-			info->trees &= options->object_type == OBJ_TREE;
-			info->blobs &= options->object_type == OBJ_BLOB;
-			info->strict_types = 1;
-			list_objects_filter_release(options);
-		}
+		info->commits &= options->object_type == OBJ_COMMIT;
+		info->tags &= options->object_type == OBJ_TAG;
+		info->trees &= options->object_type == OBJ_TREE;
+		info->blobs &= options->object_type == OBJ_BLOB;
+		info->strict_types = 1;
+		list_objects_filter_release(options);
 		return 1;
 
-	case LOFC_SPARSE_OID:
-		if (info) {
-			struct object_id sparse_oid;
-			struct repository *repo = info->revs->repo;
+	case LOFC_SPARSE_OID: {
+		struct object_id sparse_oid;
 
-			if (info->pl) {
-				warning(_("sparse filter cannot be combined with existing sparse patterns"));
-				return 0;
-			}
+		if (info->pl) {
+			warning(_("sparse filter cannot be combined with existing sparse patterns"));
+			return 0;
+		}
 
-			if (repo_get_oid_with_flags(repo,
-						    options->sparse_oid_name,
-						    &sparse_oid,
-						    GET_OID_BLOB)) {
-				error(_("unable to access sparse blob in '%s'"),
-				      options->sparse_oid_name);
-				return 0;
-			}
+		if (repo_get_oid_with_flags(repo,
+					    options->sparse_oid_name,
+					    &sparse_oid,
+					    GET_OID_BLOB)) {
+			error(_("unable to access sparse blob in '%s'"),
+			      options->sparse_oid_name);
+			return 0;
+		}
 
-			CALLOC_ARRAY(info->pl, 1);
-			info->pl->use_cone_patterns = 1;
+		CALLOC_ARRAY(info->pl, 1);
+		info->pl->use_cone_patterns = 1;
 
-			if (add_patterns_from_blob_to_list(&sparse_oid, "", 0,
-							   info->pl) < 0) {
-				clear_pattern_list(info->pl);
-				FREE_AND_NULL(info->pl);
-				error(_("unable to parse sparse filter data in '%s'"),
-				      oid_to_hex(&sparse_oid));
-				return 0;
-			}
+		if (add_patterns_from_blob_to_list(&sparse_oid, "", 0,
+						   info->pl) < 0) {
+			clear_pattern_list(info->pl);
+			FREE_AND_NULL(info->pl);
+			error(_("unable to parse sparse filter data in '%s'"),
+			      oid_to_hex(&sparse_oid));
+			return 0;
+		}
 
-			if (!info->pl->use_cone_patterns) {
-				clear_pattern_list(info->pl);
-				FREE_AND_NULL(info->pl);
-				warning(_("sparse filter is not cone-mode compatible"));
-				return 0;
-			}
+		if (!info->pl->use_cone_patterns) {
+			clear_pattern_list(info->pl);
+			FREE_AND_NULL(info->pl);
+			warning(_("sparse filter is not cone-mode compatible"));
+			return 0;
 		}
 		return 1;
+	}
 
 	case LOFC_COMBINE:
 		for (size_t i = 0; i < options->sub_nr; i++) {
-			if (!prepare_filters_one(info, &options->sub[i]))
+			if (!prepare_filters_one(repo, info, &options->sub[i]))
 				return 0;
 		}
 		return 1;
@@ -673,19 +715,33 @@ static int prepare_filters_one(struct path_walk_info *info,
 	}
 }
 
-static int prepare_filters(struct path_walk_info *info,
+static int prepare_filters(struct repository *repo,
+			   struct path_walk_info *info,
 			   struct list_objects_filter_options *options)
 {
-	if (!prepare_filters_one(info, options))
+	if (!prepare_filters_one(repo, info, options))
 		return 0;
-	if (info)
-		list_objects_filter_release(options);
+	list_objects_filter_release(options);
 	return 1;
 }
 
-int path_walk_filter_compatible(struct list_objects_filter_options *options)
+int path_walk_filter_compatible(struct repository *repo,
+				struct list_objects_filter_options *options)
 {
-	return prepare_filters(NULL, options);
+	struct path_walk_info info = PATH_WALK_INFO_INIT;
+	struct list_objects_filter_options copy = LIST_OBJECTS_FILTER_INIT;
+	int ret;
+
+	/*
+	 * Prepare a copy of the filter exactly as walk_objects_by_path()
+	 * would, so that a sparse filter that the walk cannot use is
+	 * rejected before the caller starts walking.
+	 */
+	list_objects_filter_copy(&copy, options);
+	ret = prepare_filters(repo, &info, &copy);
+	list_objects_filter_release(&copy);
+	path_walk_info_clear(&info);
+	return ret;
 }
 
 /**
@@ -714,9 +770,11 @@ int walk_objects_by_path(struct path_walk_info *info)
 		.paths_to_lists = STRMAP_INIT
 	};
 
+	prepare_repo_settings(ctx.repo);
+
 	trace2_region_enter("path-walk", "commit-walk", info->revs->repo);
 
-	if (!prepare_filters(info, &info->revs->filter))
+	if (!prepare_filters(info->revs->repo, info, &info->revs->filter))
 		return -1;
 
 	CALLOC_ARRAY(commit_list, 1);
@@ -794,6 +852,8 @@ int walk_objects_by_path(struct path_walk_info *info)
 
 		if (t->object.flags & SEEN)
 			continue;
+		if (!tree_is_included(info->revs, &t->object))
+			continue;
 		t->object.flags |= SEEN;
 		oid_array_append(&root_tree_list->oids, oid);
 	}
@@ -837,6 +897,10 @@ int walk_objects_by_path(struct path_walk_info *info)
 
 	trace2_data_intmax("path-walk", ctx.repo, "paths", paths_nr);
 	trace2_region_leave("path-walk", "path-walk", info->revs->repo);
+
+	/* An error stops the walk early, leaving paths on the stack. */
+	while ((path = prio_queue_get(&ctx.path_stack)))
+		free(path);
 
 	clear_paths_to_lists(&ctx.paths_to_lists);
 	strset_clear(&ctx.path_stack_pushed);

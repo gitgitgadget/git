@@ -38,6 +38,12 @@ It is also important that you do not specify the `--objects` flag for the
 `revs` struct. The revision walk should only be used to walk commits, and
 the objects will be walked in a separate way based on those starting
 commits.
++
+Like the revision walk, the path-walk does not walk trees that fail the
+`revs->include_check_obj` callback, and skips trees that it cannot read
+when `revs->ignore_missing_links` is set, or when they are promisor
+objects and `revs->exclude_promisor_objects` is set. The walk fails if
+it reaches an interesting tree that is deeper than `core.maxTreeDepth`.
 
 `commits`::
 `blobs`::
