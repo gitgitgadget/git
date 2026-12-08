@@ -177,6 +177,44 @@ test_expect_success 'subtest: mixed results: pass, failure and a TODO test' '
 	EOF
 '
 
+test_expect_success 'subtest: test_known_broken marks only one command' '
+	write_and_run_sub_test_lib_test_err known-broken <<-\EOF &&
+	test_expect_success "broken step" "true && test_known_broken false"
+	test_expect_success "fixed step" "true && test_known_broken true"
+	test_expect_success "other step fails" "false && test_known_broken false"
+	test_expect_success "broken step, then later step fails" "test_known_broken false && false"
+	test_expect_success "one of two still broken" "test_known_broken false && test_known_broken true"
+	test_expect_success "first fixed, second still broken" "test_known_broken true && test_known_broken false"
+	test_expect_success "broken step in a subshell" "(test_known_broken false)"
+	test_expect_success "passing test after a known breakage" "true"
+	test_expect_success "fixed step, then later step fails" "test_known_broken true && false"
+	test_expect_success "marked command not found" "test_known_broken no-such-command"
+	test_expect_success "marked command has a signal exit code" "test_known_broken sh -c \"exit 139\""
+	test_done
+	EOF
+	check_sub_test_lib_test known-broken <<-\EOF
+	> not ok 1 - broken step # TODO known breakage
+	> ok 2 - fixed step # TODO known breakage vanished
+	> not ok 3 - other step fails
+	> #	false && test_known_broken false
+	> not ok 4 - broken step, then later step fails # TODO known breakage
+	> not ok 5 - one of two still broken # TODO known breakage
+	> not ok 6 - first fixed, second still broken # TODO known breakage
+	> not ok 7 - broken step in a subshell # TODO known breakage
+	> ok 8 - passing test after a known breakage
+	> not ok 9 - fixed step, then later step fails
+	> #	test_known_broken true && false
+	> not ok 10 - marked command not found
+	> #	test_known_broken no-such-command
+	> not ok 11 - marked command has a signal exit code
+	> #	test_known_broken sh -c "exit 139"
+	> # 1 known breakage(s) vanished; please update test(s)
+	> # still have 5 known breakage(s)
+	> # failed 4 among remaining 5 test(s)
+	> 1..11
+	EOF
+'
+
 test_expect_success 'subtest: mixed results: a mixture of all possible results' '
 	write_and_run_sub_test_lib_test_err mixed-results2 <<-\EOF &&
 	test_expect_success "passing test" "true"

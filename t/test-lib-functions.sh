@@ -936,10 +936,22 @@ test_expect_success () {
 		test_body_or_stdin test_body "$2"
 		test -n "$test_skip_test_preamble" ||
 		say >&3 "expecting success of $TEST_NUMBER.$test_count '$1': $test_body"
+		if test -e "$TEST_KNOWN_BROKEN_FILE"
+		then
+			rm -f "$TEST_KNOWN_BROKEN_FILE"
+		fi
 		if test_run_ "$test_body" &&
 		   ! check_test_results_san_file_has_entries_
 		then
-			test_ok_ "$1"
+			if test -s "$TEST_KNOWN_BROKEN_FILE"
+			then
+				test_known_broken_ok_ "$1"
+			else
+				test_ok_ "$1"
+			fi
+		elif test "$(cat "$TEST_KNOWN_BROKEN_FILE" 2>/dev/null)" = broken
+		then
+			test_known_broken_failure_ "$1"
 		else
 			test_failure_ "$1" "$test_body"
 		fi
@@ -1272,6 +1284,27 @@ test_expect_code () {
 	echo >&4 "test_expect_code: command exited with $exit_code, we wanted $want_code $*"
 	return 1
 } 7>&2 2>&4
+
+# Run a command that is known to fail, inside test_expect_success.
+# If it fails, the test stops there and is reported as a known
+# breakage.  If it succeeds, the rest of the test runs, and the test
+# is reported as fixed if that succeeds too.  A failure anywhere else
+# fails the test, as usual, and so does the command itself if it is
+# not found or is killed by a signal, like with test_must_fail.
+test_known_broken () {
+	mkdir -p "$TEST_RESULTS_DIR" || return 1
+	exit_code=0; "$@" || exit_code=$?
+	if test_exit_code_abnormal_ test_known_broken $exit_code "$@"
+	then
+		return $exit_code
+	elif test $exit_code -eq 0
+	then
+		echo fixed >"$TEST_KNOWN_BROKEN_FILE"
+	else
+		echo broken >"$TEST_KNOWN_BROKEN_FILE"
+	fi
+	return $exit_code
+}
 
 # test_cmp is a helper function to compare actual and expected output.
 # You can use it like:
