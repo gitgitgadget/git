@@ -158,13 +158,18 @@ void clear_packing_data(struct packing_data *pdata)
 		return;
 
 	free(pdata->cruft_mtime);
+	free(pdata->delta_size);
+	free(pdata->ext_bases);
 	free(pdata->in_pack);
 	free(pdata->in_pack_by_idx);
 	free(pdata->in_pack_pos);
 	free(pdata->index);
 	free(pdata->layer);
 	free(pdata->objects);
+	free(pdata->regions);
 	free(pdata->tree_depth);
+	pthread_mutex_destroy(&pdata->odb_lock);
+	memset(pdata, 0, sizeof(*pdata));
 }
 
 struct object_entry *packlist_alloc(struct packing_data *pdata,
