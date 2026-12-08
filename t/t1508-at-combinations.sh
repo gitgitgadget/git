@@ -115,4 +115,28 @@ test_expect_success '@{0} works with empty reflog' '
 	test_cmp_rev newbranch newbranch@{0}
 '
 
+test_expect_success 'setup reflog peel and path expressions' '
+	git init peel-context &&
+	test_commit -C peel-context --no-tag base &&
+	test_commit -C peel-context --no-tag "aa tracking" "literal^{tree}" contents &&
+	test_commit -C peel-context --no-tag tip
+'
+
+test_expect_success 'failed peel is not a reflog date' '
+	(
+		cd peel-context &&
+		test_cmp_rev HEAD~ "HEAD@{1}^{/a{2}}" &&
+		test_must_fail git rev-parse --verify "HEAD@{1}^{tag}" &&
+		test_must_fail git rev-parse --verify "HEAD@{1}^{/missing{2}}" &&
+		test_must_fail git rev-parse --verify "HEAD@{1}^{/a{2}}^{tag}"
+	)
+'
+
+test_expect_success 'reflog peel followed by literal path context' '
+	(
+		cd peel-context &&
+		test_cmp_rev "HEAD~:literal^{tree}" "HEAD@{1}^{/a{2}}:literal^{tree}"
+	)
+'
+
 test_done

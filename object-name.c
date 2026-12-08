@@ -715,6 +715,13 @@ static int get_oid_basic(struct repository *r, const char *str, int len,
 				if (!upstream_mark(str + at, len - at) &&
 				    !push_mark(str + at, len - at)) {
 					reflog_len = (len-1) - (at+2);
+					/*
+					 * A closed reflog selector must not
+					 * consume trailing revision syntax as a
+					 * date after peeling fails.
+					 */
+					if (memchr(str + at + 2, '}', reflog_len))
+						return -1;
 					len = at;
 				}
 				break;
