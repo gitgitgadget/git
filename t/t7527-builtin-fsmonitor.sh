@@ -551,6 +551,60 @@ test_expect_success 'rename directory' '
 	retry_grep "^event: dirrenamed/*$"  .git/trace
 '
 
+test_lazy_prereq INOTIFY 'test "$FSMONITOR_DAEMON_BACKEND" = linux'
+
+test_expect_success INOTIFY 'changes below a renamed directory use the new path' '
+	test_when_finished "stop_daemon_delete_repo test_rename" &&
+
+	git init test_rename &&
+	mkdir -p test_rename/d/sub/deep test_rename/d-other/sub &&
+	echo x >test_rename/d/sub/f.txt &&
+	echo x >test_rename/d/sub/deep/f.txt &&
+	echo x >test_rename/d-other/sub/f.txt &&
+	start_daemon -C test_rename &&
+
+	test-tool -C test_rename fsmonitor-client query --token 0 >actual.raw &&
+	tr "\\000" "\\n" <actual.raw >actual &&
+	token=$(head -n 1 actual) &&
+
+	mv test_rename/d test_rename/d2 &&
+	test-tool -C test_rename fsmonitor-client query --token "$token" >actual.raw &&
+	tr "\\000" "\\n" <actual.raw >actual &&
+	test_grep "^d2/sub/f.txt$" actual &&
+	test_grep "^d2/sub/deep/f.txt$" actual &&
+	test_grep ! "^d/sub/" actual &&
+	token=$(head -n 1 actual) &&
+
+	# Advance the token past the rename so its recursive scan cannot
+	# hide stale watch paths in subsequent events.
+	echo y >>test_rename/d2/sub/f.txt &&
+	echo y >>test_rename/d2/sub/deep/f.txt &&
+	echo y >>test_rename/d-other/sub/f.txt &&
+	test-tool -C test_rename fsmonitor-client query --token "$token" >actual.raw &&
+	tr "\\000" "\\n" <actual.raw >actual &&
+	test_grep "^d2/sub/f.txt$" actual &&
+	test_grep "^d2/sub/deep/f.txt$" actual &&
+	test_grep "^d-other/sub/f.txt$" actual &&
+	test_grep ! "^d/sub/" actual &&
+	token=$(head -n 1 actual) &&
+
+	rm test_rename/d2/sub/f.txt test_rename/d2/sub/deep/f.txt &&
+	test-tool -C test_rename fsmonitor-client query --token "$token" >actual.raw &&
+	tr "\\000" "\\n" <actual.raw >actual &&
+	test_grep "^d2/sub/f.txt$" actual &&
+	test_grep "^d2/sub/deep/f.txt$" actual &&
+	test_grep ! "^d/sub/" actual &&
+	token=$(head -n 1 actual) &&
+
+	# Removing the relocated watches also exercises the reverse map.
+	rmdir test_rename/d2/sub/deep test_rename/d2/sub test_rename/d2 &&
+	test-tool -C test_rename fsmonitor-client query --token "$token" >actual.raw &&
+	tr "\\000" "\\n" <actual.raw >actual &&
+	test_grep "^d2/sub/deep$" actual &&
+	test_grep ! "^d/sub/" actual &&
+	test_grep ! "^/$" actual
+'
+
 test_expect_success 'file changes to directory' '
 	test_when_finished clean_up_repo_and_stop_daemon &&
 

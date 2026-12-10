@@ -222,10 +222,57 @@ static void add_dir_rename(uint32_t cookie, const char *path,
 }
 
 /*
+ * Inotify watches follow inodes across renames. Update the cached paths for
+ * the whole subtree: add_watch() uses IN_MASK_CREATE, so it leaves existing
+ * watches untouched when inotify_add_watch() fails with EEXIST.
+ */
+static void update_watch_paths(const char *old_path, const char *new_path,
+			       struct fsm_listen_data *data)
+{
+	struct hashmap_iter iter;
+	struct watch_entry k, *w, *rw;
+	struct rename_entry *re;
+	struct strbuf path = STRBUF_INIT;
+	const char *suffix;
+
+	/* The descriptor map can be iterated because its keys do not change. */
+	hashmap_for_each_entry(&data->watches, &iter, w, ent) {
+		if (!skip_prefix(w->dir, old_path, &suffix) ||
+		    (*suffix && *suffix != '/'))
+			continue;
+
+		k.dir = w->dir;
+		hashmap_entry_init(&k.ent, strhash(k.dir));
+		rw = hashmap_remove_entry(&data->revwatches, &k, ent, NULL);
+		if (!rw)
+			BUG("missing reverse watch for '%s'", w->dir);
+
+		strbuf_reset(&path);
+		strbuf_addf(&path, "%s%s", new_path, suffix);
+		w->dir = strintern(path.buf);
+		rw->dir = w->dir;
+		hashmap_entry_init(&rw->ent, strhash(rw->dir));
+		hashmap_add(&data->revwatches, &rw->ent);
+	}
+
+	/* Keep pending nested renames associated with their relocated watches. */
+	hashmap_for_each_entry(&data->renames, &iter, re, ent) {
+		if (!skip_prefix(re->dir, old_path, &suffix) ||
+		    (*suffix && *suffix != '/'))
+			continue;
+
+		strbuf_reset(&path);
+		strbuf_addf(&path, "%s%s", new_path, suffix);
+		re->dir = strintern(path.buf);
+	}
+	strbuf_release(&path);
+}
+
+/*
  * Handle directory renames
  *
  * Once an IN_MOVED_TO event is received, lookup the rename tracking information
- * via the event cookie and use this information to update the watch.
+ * via the event cookie and use it to update the watches for the whole subtree.
  */
 static void rename_dir(uint32_t cookie, const char *path,
 		       struct fsm_listen_data *data)
@@ -243,11 +290,7 @@ static void rename_dir(uint32_t cookie, const char *path,
 		w = hashmap_get_entry(&data->revwatches, &k, ent, NULL);
 		if (w) {
 			w->cookie = 0; /* rename handled */
-			remove_watch(w, data);
-			if (add_watch(path, data))
-				trace_printf_key(&trace_fsmonitor,
-						 "failed to add watch for renamed dir '%s'",
-						 path);
+			update_watch_paths(re->dir, path, data);
 		} else {
 			/* Directory was moved out of watch tree */
 			trace_printf_key(&trace_fsmonitor,
