@@ -333,4 +333,29 @@ test_expect_success 'rebase with commits that become empty' '
 	verify_hook_input
 '
 
+test_expect_success 'git commit --amend with post-commit rewriting HEAD' '
+	git checkout main &&
+	git reset --hard D &&
+	clear_hook_input &&
+	test_config notes.rewriteRef refs/notes/commits &&
+	git notes add -f -m "carry-me" HEAD &&
+	test_hook post-commit <<-\EOF &&
+	old=$(git rev-parse HEAD) &&
+	git cat-file commit "$old" >"$old.raw" &&
+	awk '\''!done && /^$/ { print "extra-header amend"; done = 1 } { print }'\'' \
+		"$old.raw" >"$old.new" &&
+	new=$(git hash-object -t commit -w "$old.new") &&
+	rm -f "$old.raw" "$old.new" &&
+	git update-ref HEAD "$new" "$old"
+	EOF
+	oldsha=$(git rev-parse HEAD^0) &&
+	git commit --amend -m "D amended with hook" &&
+	echo amend >expected.args &&
+	echo "$oldsha $(git rev-parse HEAD^0)" >expected.data &&
+	verify_hook_input &&
+	echo "carry-me" >expected.note &&
+	git notes show HEAD >actual.note &&
+	test_cmp expected.note actual.note
+'
+
 test_done
