@@ -905,6 +905,24 @@ see test-lib-functions.sh for the full list and their options.
    Like test_expect_success this function can optionally use a three
    argument invocation with a prerequisite as the first argument.
 
+   As any failure in <script> counts as the known breakage, a broken
+   setup step goes unnoticed.  When the breakage can be pinned down
+   to a single command, prefer test_known_broken below.
+
+ - test_known_broken <command> [<args>...]
+
+   Used inside test_expect_success to mark the first command that
+   demonstrates a known breakage.  If the command fails, <script>
+   stops there and the test is reported as "still broken", like
+   test_expect_failure would.  If it succeeds, the rest of <script>
+   runs as usual, and the test is reported as "FIXED" if that
+   succeeds too.  Any other failure fails the test.
+
+	test_expect_success 'describe finds the nearest tag' '
+		git describe HEAD >actual &&
+		test_known_broken test_cmp expect actual
+	'
+
  - test_debug <script>
 
    This takes a single argument, <script>, and evaluates it only
