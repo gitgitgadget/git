@@ -104,6 +104,53 @@ test_expect_success "fetch with negative pattern refspec does not expand prefix"
 	)
 '
 
+test_expect_success 'fetch --stdin mixes exact and wildcard exclusions' '
+	for name in exact exact-more a/one a/keep a/two b/one b/two \
+		prefix pre/sub/fix xy other-end
+	do
+		git -C one update-ref "refs/source/$name" HEAD || return 1
+	done &&
+	git -C three fetch --stdin ../one <<-\EOF &&
+	^refs/source/exact
+	refs/source/*:refs/result/*
+	^refs/source/b/*one
+	^refs/source/a/*two
+	^refs/source/a/*one
+	^refs/source/a/*two
+	^refs/source/pre*fix
+	^refs/source/xy*y
+	^*-end
+	^refs/source/exact
+	EOF
+	test_write_lines a/keep b/two exact-more xy >expect &&
+	git -C three for-each-ref --format="%(refname:strip=2)" \
+		refs/result/ >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'filtering preserves the order of FETCH_HEAD' '
+	git -C one rev-parse main alternate >expect &&
+	git -C three fetch --no-tags ../one refs/heads/main HEAD \
+		refs/heads/alternate ^@ &&
+	cut -f1 three/.git/FETCH_HEAD >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'a negative pattern can exclude a raw object ID' '
+	oid=$(git -C one rev-parse main^) &&
+	git -C one rev-parse main alternate >expect &&
+	test_seq 10 | sed "s/.*/$oid/" >oids &&
+	git -C three fetch --no-tags --stdin ../one refs/heads/main \
+		refs/heads/alternate "^$oid*" <oids &&
+	cut -f1 three/.git/FETCH_HEAD >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'a bare wildcard can exclude all refs' '
+	git -C three fetch --no-tags ../one "refs/source/*:refs/none/*" "^*" &&
+	test_must_be_empty three/.git/FETCH_HEAD
+'
+
 test_expect_success "fetch with negative refspec avoids duplicate conflict" '
 	(
 		cd one &&
@@ -122,6 +169,15 @@ test_expect_success "fetch with negative refspec avoids duplicate conflict" '
 		git rev-parse --verify refs/dups/b >>../actual &&
 		git rev-parse --verify refs/dups/c >>../actual
 	) &&
+	test_cmp expect actual
+'
+
+test_expect_success 'push matches negative patterns against destination names' '
+	git -C one push ../three "refs/heads/dups/*:refs/result-push/*" \
+		"^refs/result-push/b*" "^refs/heads/dups/a*" &&
+	test_write_lines a c >expect &&
+	git -C three for-each-ref --format="%(refname:strip=2)" \
+		refs/result-push/ >actual &&
 	test_cmp expect actual
 '
 

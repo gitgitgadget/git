@@ -5,6 +5,7 @@
 #include "hash.h"
 #include "hex.h"
 #include "string-list.h"
+#include "strmap.h"
 #include "strvec.h"
 #include "refs.h"
 #include "refspec.h"
@@ -468,21 +469,156 @@ int refspec_find_match(struct refspec *rs, struct refspec_item *query)
 	return -1;
 }
 
+struct negative_pattern {
+	const char *prefix, *suffix;
+	size_t prefix_len, suffix_len;
+	/* Only the first pattern in a group needs its size. */
+	size_t group_size;
+};
+
+struct negative_refspecs {
+	struct strset exact;
+	struct negative_pattern *patterns;
+	size_t nr;
+};
+
+static int cmp_negative_pattern(const void *va, const void *vb)
+{
+	const struct negative_pattern *a = va, *b = vb;
+	int cmp;
+
+	if (a->prefix_len != b->prefix_len)
+		return a->prefix_len < b->prefix_len ? -1 : 1;
+	if (a->suffix_len != b->suffix_len)
+		return a->suffix_len < b->suffix_len ? -1 : 1;
+	cmp = memcmp(a->prefix, b->prefix, a->prefix_len);
+	if (cmp)
+		return cmp;
+	return memcmp(a->suffix, b->suffix, a->suffix_len);
+}
+
+/*
+ * A negative pattern has one '*'. Among patterns with the same prefix
+ * and suffix lengths, only one pair of literals can match a given name.
+ * Look up that pair directly, without copying any part of the name.
+ */
+static bool negative_refspecs_match(struct negative_refspecs *neg,
+				    const char *name)
+{
+	const struct negative_pattern *patterns = neg->patterns;
+	size_t len;
+
+	if (!strset_empty(&neg->exact) && strset_contains(&neg->exact, name))
+		return true;
+	if (!neg->nr)
+		return false;
+
+	len = strlen(name);
+	for (size_t i = 0; i < neg->nr; i += patterns[i].group_size) {
+		struct negative_pattern key = patterns[i];
+
+		/* '*' can match nothing, but the literals cannot overlap. */
+		if (key.prefix_len + key.suffix_len > len)
+			continue;
+		key.prefix = name;
+		key.suffix = name + len - key.suffix_len;
+		if (bsearch(&key, &patterns[i], key.group_size,
+			    sizeof(*patterns), cmp_negative_pattern))
+			return true;
+	}
+	return false;
+}
+
+static void negative_refspecs_init(struct negative_refspecs *neg,
+				   const struct refspec *rs)
+{
+	struct negative_pattern *patterns = NULL;
+	size_t nr = 0, alloc = 0;
+
+	/*
+	 * A lazy fetch may have one positive refspec per object. Collect
+	 * exclusions once instead of scanning all refspecs for each ref.
+	 */
+	for (int i = 0; i < rs->nr; i++) {
+		const struct refspec_item *item = &rs->items[i];
+		const char *star;
+
+		if (!item->negative)
+			continue;
+		if (!item->pattern) {
+			/* Borrow the names; the refspec outlives the index. */
+			if (strset_empty(&neg->exact))
+				strset_init_with_options(&neg->exact, NULL, 0);
+			strset_add(&neg->exact, item->src);
+			continue;
+		}
+
+		star = strchr(item->src, '*');
+		if (!star)
+			BUG("negative pattern '%s' has no '*'", item->src);
+		ALLOC_GROW(patterns, nr + 1, alloc);
+		patterns[nr++] = (struct negative_pattern) {
+			.prefix = item->src,
+			.suffix = star + 1,
+			.prefix_len = star - item->src,
+			.suffix_len = strlen(star + 1),
+		};
+	}
+
+	QSORT(patterns, nr, cmp_negative_pattern);
+	for (size_t i = 0, end; i < nr; i = end) {
+		end = i + 1;
+		while (end < nr &&
+		       patterns[end].prefix_len == patterns[i].prefix_len &&
+		       patterns[end].suffix_len == patterns[i].suffix_len)
+			end++;
+		patterns[i].group_size = end - i;
+	}
+	neg->patterns = patterns;
+	neg->nr = nr;
+}
+
+static bool should_index_negative_refspecs(const struct ref *ref)
+{
+	/* For a handful of refs, scanning costs less than building an index. */
+	for (int i = 0; ref && i < 8; i++)
+		ref = ref->next;
+	return !!ref;
+}
+
 struct ref *apply_negative_refspecs(struct ref *ref_map, struct refspec *rs)
 {
+	struct negative_refspecs neg = { .exact = STRSET_INIT };
+	bool indexed = should_index_negative_refspecs(ref_map);
 	struct ref **tail;
+
+	if (indexed) {
+		negative_refspecs_init(&neg, rs);
+		if (!neg.nr && strset_empty(&neg.exact))
+			return ref_map;
+	}
 
 	for (tail = &ref_map; *tail; ) {
 		struct ref *ref = *tail;
+		bool exclude;
 
-		if (refname_matches_negative_refspec_item(ref->name, rs)) {
+		if (indexed)
+			exclude = negative_refspecs_match(&neg, ref->name);
+		else
+			exclude = refname_matches_negative_refspec_item(
+				ref->name, rs);
+
+		if (exclude) {
 			*tail = ref->next;
 			free(ref->peer_ref);
 			free(ref);
-		} else
+		} else {
 			tail = &ref->next;
+		}
 	}
 
+	free(neg.patterns);
+	strset_clear(&neg.exact);
 	return ref_map;
 }
 
