@@ -1077,6 +1077,67 @@ test_expect_success 'rebase -i --root temporary sentinel commit' '
 	git rebase --abort
 '
 
+test_expect_success 'rebase -i --root when new root conflicts' '
+	test_when_finished "reset_rebase" &&
+	git checkout B &&
+	(
+		set_fake_editor &&
+		test_must_fail env FAKE_LINES="2" git rebase -i --root
+	) &&
+	git add file1 &&
+	git rebase --continue &&
+	git rev-list HEAD >actual &&
+	test_line_count = 1 actual &&
+	test_commit_message HEAD -m B &&
+	git log -1 --format="%an <%ae> %ad" B >expect &&
+	git log -1 --format="%an <%ae> %ad" HEAD >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'rebase -i --root reword when new root conflicts' '
+	test_when_finished "reset_rebase" &&
+	git checkout B &&
+	test_hook post-rewrite <<-\EOF &&
+	echo "$1" >>post-rewrite.args
+	EOF
+	(
+		set_fake_editor &&
+		test_must_fail env FAKE_LINES="reword 2" \
+			git rebase -i --root 2>err &&
+		test_grep ! "git commit --amend" err &&
+		git add file1 &&
+		FAKE_COMMIT_MESSAGE="B changed" git rebase --continue
+	) &&
+	git rev-list HEAD >actual &&
+	test_line_count = 1 actual &&
+	test_commit_message HEAD -m "B changed" &&
+	git log -1 --format="%an <%ae> %ad" B >expect &&
+	git log -1 --format="%an <%ae> %ad" HEAD >actual &&
+	test_cmp expect actual &&
+	echo rebase >expect &&
+	test_cmp expect post-rewrite.args
+'
+
+test_expect_success 'rebase -i --root when commit of new root fails' '
+	test_when_finished "reset_rebase" &&
+	git checkout C &&
+	test_hook prepare-commit-msg <<-\EOF &&
+	test -f hook-ok
+	EOF
+	(
+		set_fake_editor &&
+		test_must_fail env FAKE_LINES="3" git rebase -i --root
+	) &&
+	>hook-ok &&
+	git rebase --continue &&
+	git rev-list HEAD >actual &&
+	test_line_count = 1 actual &&
+	test_commit_message HEAD -m C &&
+	git log -1 --format="%an <%ae> %ad" C >expect &&
+	git log -1 --format="%an <%ae> %ad" HEAD >actual &&
+	test_cmp expect actual
+'
+
 test_expect_success 'rebase -i --root fixup root commit' '
 	git checkout B &&
 	(

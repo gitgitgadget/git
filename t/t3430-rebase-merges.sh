@@ -443,6 +443,25 @@ test_expect_success 'a "merge" into a root commit is a fast-forward' '
 	test_cmp_rev HEAD $head
 '
 
+test_expect_success 'a conflicting "pick" on a new root becomes a root commit' '
+	test_when_finished "git checkout unrelated" &&
+	test_when_finished "test_might_fail git rebase --abort" &&
+	git checkout -b conflicting-root A &&
+	test_commit --no-tag conflicting-A A.t &&
+	head=$(git rev-parse HEAD) &&
+	cat >script-from-scratch <<-EOF &&
+	reset [new root]
+	pick $head
+	EOF
+	test_config sequence.editor \""$PWD"/replace-editor.sh\" &&
+	test_tick &&
+	test_must_fail git rebase -i -r HEAD^ &&
+	git add A.t &&
+	git rebase --continue &&
+	git rev-list HEAD >actual &&
+	test_line_count = 1 actual
+'
+
 test_expect_success 'A root commit can be a cousin, treat it that way' '
 	git checkout --orphan khnum &&
 	test_commit yama &&

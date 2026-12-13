@@ -1154,8 +1154,19 @@ static int run_git_commit(const char *defmsg,
 
 	if (!(flags & VERIFY_MSG))
 		strvec_push(&cmd.args, "-n");
-	if ((flags & AMEND_MSG))
+	if ((flags & AMEND_MSG)) {
 		strvec_push(&cmd.args, "--amend");
+		if ((flags & CREATE_ROOT_COMMIT)) {
+			/*
+			 * We are amending the fake root commit. Take the
+			 * author from the author script rather than from
+			 * that commit, and do not report the fake root
+			 * commit to the post-rewrite hook.
+			 */
+			strvec_pushl(&cmd.args, "--reset-author",
+				     "--no-post-rewrite", NULL);
+		}
+	}
 	if (opts->gpg_sign)
 		strvec_pushf(&cmd.args, "-S%s", opts->gpg_sign);
 	else
@@ -5100,16 +5111,12 @@ static int pick_one_commit(struct repository *r,
 		struct object_id oid;
 
 		/*
-		 * If we are rewording and have either
-		 * fast-forwarded already, or are about to
-		 * create a new root commit, we want to amend,
-		 * otherwise we do not.
+		 * If we are rewording and have fast-forwarded
+		 * already, we want to amend, otherwise we do not.
 		 */
 		if (item->command == TODO_REWORD &&
 		    !repo_get_oid(r, "HEAD", &oid) &&
-		    (oideq(&item->commit->object.oid, &oid) ||
-		     (opts->have_squash_onto &&
-		      oideq(&opts->squash_onto, &oid))))
+		    oideq(&item->commit->object.oid, &oid))
 			to_amend = 1;
 
 		return error_with_patch(r, item->commit, arg, item->arg_len,
@@ -5548,6 +5555,29 @@ static int commit_staged_changes(struct repository *r,
 		if (!final_fixup) {
 			ret = 0;
 			goto out;
+		}
+	}
+
+	if (opts->have_squash_onto) {
+		struct object_id head;
+
+		if (!repo_get_oid(r, "HEAD", &head) &&
+		    oideq(&head, &opts->squash_onto)) {
+			/*
+			 * "git commit" cannot create a root commit while
+			 * HEAD exists, so amend the fake root commit. It
+			 * refuses to amend while CHERRY_PICK_HEAD exists,
+			 * which a pick whose commit failed leaves behind.
+			 */
+			if (refs_ref_exists(get_main_ref_store(r),
+					    "CHERRY_PICK_HEAD") &&
+			    refs_delete_ref(get_main_ref_store(r), "",
+					    "CHERRY_PICK_HEAD", NULL,
+					    REF_NO_DEREF)) {
+				ret = error(_("could not remove CHERRY_PICK_HEAD"));
+				goto out;
+			}
+			flags |= AMEND_MSG | CREATE_ROOT_COMMIT;
 		}
 	}
 
