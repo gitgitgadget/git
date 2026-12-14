@@ -32,7 +32,9 @@
 #include "read-cache-ll.h"
 #include "setup.h"
 #include "advice.h"
+#include "tempfile.h"
 #include "url.h"
+#include "write-or-die.h"
 
 static int config_update_recurse_submodules = RECURSE_SUBMODULES_OFF;
 static int initialized_fetch_ref_tips;
@@ -179,6 +181,85 @@ int remove_path_from_gitmodules(const char *path)
 	}
 	strbuf_release(&sect);
 	return 0;
+}
+
+/*
+ * Remove the "submodule.<name>" section from the staged .gitmodules in istate
+ * without modifying the working tree. Return 0 if updated, -1 otherwise.
+ */
+int remove_path_from_gitmodules_in_index(struct index_state *istate,
+					 const char *path)
+{
+	struct strbuf sect = STRBUF_INIT;
+	struct strbuf buf = STRBUF_INIT;
+	const struct cache_entry *ce;
+	struct cache_entry *new_ce;
+	struct tempfile *tmp;
+	enum object_type type;
+	struct object_id new_oid;
+	unsigned long size;
+	void *blob;
+	char *tmp_path;
+	int pos, ret = -1;
+
+	if (is_gitmodules_unmerged(istate))
+		die(_("Cannot change unmerged .gitmodules, resolve merge conflicts first"));
+
+	pos = index_name_pos(istate, GITMODULES_FILE, strlen(GITMODULES_FILE));
+	if (pos < 0)
+		return -1;
+
+	if (get_gitmodules_section_for_path(istate, path, &sect) < 0)
+		return -1;
+
+	ce = istate->cache[pos];
+	blob = odb_read_object(the_repository->objects, &ce->oid, &type, &size);
+	if (!blob || type != OBJ_BLOB) {
+		free(blob);
+		strbuf_release(&sect);
+		return -1;
+	}
+
+	tmp_path = repo_git_path(the_repository, "gitmodules_tmp.XXXXXX");
+	tmp = xmks_tempfile(tmp_path);
+	free(tmp_path);
+
+	if (write_in_full(get_tempfile_fd(tmp), blob, size) < 0 ||
+	    close_tempfile_gently(tmp) < 0) {
+		warning(_("Could not remove .gitmodules entry for %s"), path);
+		goto out;
+	}
+
+	if (repo_config_rename_section_in_file(the_repository,
+					       get_tempfile_path(tmp),
+					       sect.buf, NULL) < 0) {
+		warning(_("Could not remove .gitmodules entry for %s"), path);
+		goto out;
+	}
+
+	if (strbuf_read_file(&buf, get_tempfile_path(tmp), 0) < 0 ||
+	    odb_write_object(the_repository->objects, buf.buf, buf.len,
+			     OBJ_BLOB, &new_oid) < 0) {
+		warning(_("Could not remove .gitmodules entry for %s"), path);
+		goto out;
+	}
+
+	new_ce = make_empty_cache_entry(istate, strlen(GITMODULES_FILE));
+	oidcpy(&new_ce->oid, &new_oid);
+	memcpy(new_ce->name, GITMODULES_FILE, strlen(GITMODULES_FILE));
+	new_ce->ce_flags = create_ce_flags(0);
+	new_ce->ce_namelen = strlen(GITMODULES_FILE);
+	new_ce->ce_mode = ce->ce_mode;
+	if (add_index_entry(istate, new_ce, ADD_CACHE_OK_TO_REPLACE))
+		die(_("staging updated .gitmodules failed"));
+
+	ret = 0;
+out:
+	free(blob);
+	strbuf_release(&sect);
+	strbuf_release(&buf);
+	delete_tempfile(&tmp);
+	return ret;
 }
 
 void stage_updated_gitmodules(struct index_state *istate)
