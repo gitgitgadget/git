@@ -301,6 +301,7 @@ cat >expect.modified_untracked <<EOF
 EOF
 
 cat >expect.cached <<EOF
+MM .gitmodules
 D  submod
 EOF
 
@@ -382,7 +383,7 @@ test_expect_success 'rm of a populated submodule with different HEAD fails unles
 	test_must_fail git config -f .gitmodules submodule.sub.path
 '
 
-test_expect_success 'rm --cached leaves work tree of populated submodules and .gitmodules alone' '
+test_expect_success 'rm --cached leaves work tree of populated submodules and .gitmodules alone, stages .gitmodules' '
 	git reset --hard &&
 	git submodule update &&
 	git rm --cached submod &&
@@ -391,7 +392,11 @@ test_expect_success 'rm --cached leaves work tree of populated submodules and .g
 	git status -s -uno >actual &&
 	test_cmp expect.cached actual &&
 	git config -f .gitmodules submodule.sub.url &&
-	git config -f .gitmodules submodule.sub.path
+	git config -f .gitmodules submodule.sub.path &&
+	git show :.gitmodules >gitmodules.index &&
+	test_when_finished "rm -f gitmodules.index" &&
+	test_must_fail git config -f gitmodules.index submodule.sub.url &&
+	test_must_fail git config -f gitmodules.index submodule.sub.path
 '
 
 test_expect_success 'rm --dry-run does not touch the submodule or .gitmodules' '

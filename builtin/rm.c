@@ -410,7 +410,14 @@ int cmd_rm(int argc,
 	 * by then we've already committed ourselves and can't fail
 	 * in the middle)
 	 */
-	if (!index_only) {
+	if (index_only) {
+		for (i = 0; i < list.nr; i++) {
+			if (list.entry[i].is_submodule)
+				remove_path_from_gitmodules_in_index(
+					the_repository->index,
+					list.entry[i].name);
+		}
+	} else {
 		int removed = 0, gitmodules_modified = 0;
 		struct strbuf buf = STRBUF_INIT;
 		int flag = force ? REMOVE_DIR_PURGE_ORIGINAL_CWD : 0;
