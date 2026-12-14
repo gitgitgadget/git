@@ -82,6 +82,46 @@ test_expect_success 'default limit for rev-list fails gracefully' '
 	test_must_fail git rev-list --objects big >/dev/null
 '
 
+test_expect_success 'limit recursion of pack-objects --path-walk' '
+	echo small >in &&
+	git $small_ok pack-objects --revs --path-walk --stdout <in >/dev/null &&
+	test_must_fail git $small_no pack-objects --revs --path-walk \
+		--stdout <in >/dev/null 2>err &&
+	test_grep "exceeded maximum allowed tree depth" err
+'
+
+test_expect_success 'default limit for pack-objects --path-walk fails gracefully' '
+	echo big >in &&
+	test_must_fail git pack-objects --revs --path-walk --stdout \
+		<in >/dev/null 2>err &&
+	test_grep "exceeded maximum allowed tree depth" err
+'
+
+test_expect_success 'pack-objects --path-walk starts pending trees at depth 0' '
+	echo small:a/a >in &&
+	git $small_no rev-list --objects small:a/a >/dev/null &&
+	git $small_no pack-objects --revs --path-walk --stdout <in >/dev/null
+'
+
+test_expect_success 'pack-objects --path-walk ignores the depth of excluded trees' '
+	commit=$(git commit-tree -p small -m shallow $EMPTY_TREE) &&
+	printf "%s\n" $commit ^small >in &&
+	git $small_no rev-list --objects --stdin <in >/dev/null &&
+	git $small_no -c pack.useSparse=false pack-objects --revs --path-walk \
+		--stdout <in >/dev/null
+'
+
+test_expect_success PERL_TEST_HELPERS 'pack-objects --path-walk counts trees, not slashes' '
+	blob=$(echo content | git hash-object -w --stdin) &&
+	inner=$(printf "100644 blob $blob\tfile\n" | git mktree) &&
+	printf "40000 a/a/a\0$(echo $inner | hex2oct)" >outer &&
+	outer=$(git hash-object -w --literally -t tree outer) &&
+	git commit-tree -m slashes $outer >in &&
+	git -c core.maxtreedepth=1 rev-list --objects --stdin <in >/dev/null &&
+	git -c core.maxtreedepth=1 pack-objects --revs --path-walk \
+		--stdout <in >/dev/null
+'
+
 test_expect_success 'limit recursion of diff-tree -r' '
 	git $small_ok diff-tree -r $EMPTY_TREE small &&
 	test_must_fail git $small_no diff-tree -r $EMPTY_TREE small

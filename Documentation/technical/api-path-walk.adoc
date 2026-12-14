@@ -43,7 +43,8 @@ Like the revision walk, the path-walk does not walk trees that fail the
 `revs->include_check_obj` callback, and skips trees that it cannot read
 when `revs->ignore_missing_links` is set, or when they are promisor
 objects and `revs->exclude_promisor_objects` is set. It does not pass
-such trees to `path_fn`.
+such trees to `path_fn`. The walk fails if it reaches an interesting
+tree that is deeper than `core.maxTreeDepth`.
 
 `commits`::
 `blobs`::
