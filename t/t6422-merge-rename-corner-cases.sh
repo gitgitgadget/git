@@ -703,14 +703,14 @@ test_setup_rename_rename_1to2_add_source_1 () {
 	)
 }
 
-test_expect_failure 'detect conflict with rename/rename(1to2)/add-source merge' '
+test_expect_success 'detect conflict with rename/rename(1to2)/add-source merge' '
 	test_setup_rename_rename_1to2_add_source_1 &&
 	(
 		cd rename-rename-1to2-add-source-1 &&
 
 		git checkout B^0 &&
 
-		test_must_fail git merge -s recursive C^0 &&
+		test_known_broken test_expect_code 1 git merge -s recursive C^0 &&
 
 		git ls-files -s >out &&
 		test_line_count = 4 out &&
@@ -718,7 +718,7 @@ test_expect_failure 'detect conflict with rename/rename(1to2)/add-source merge' 
 		test_line_count = 1 out &&
 
 		git rev-parse >expect         \
-			C:a   A:a   B:b   C:C &&
+			C:a   A:a   B:b   C:c &&
 		git rev-parse >actual          \
 			:3:a  :1:a  :2:b  :3:c &&
 		test_cmp expect actual &&

@@ -177,6 +177,52 @@ test_expect_success 'subtest: mixed results: pass, failure and a TODO test' '
 	EOF
 '
 
+test_expect_success 'subtest: test_known_broken marks only one command' '
+	write_and_run_sub_test_lib_test_err known-broken <<-\EOF &&
+	test_expect_success "broken step" "true && test_known_broken false"
+	test_expect_success "fixed step" "true && test_known_broken true"
+	test_expect_success "other step fails" "false && test_known_broken false"
+	test_expect_success "broken step, then later step fails" "test_known_broken false && false"
+	test_expect_success "one of two still broken" "test_known_broken false && test_known_broken true"
+	test_expect_success "broken step in a subshell" "(test_known_broken false)"
+	test_expect_success "fixed step, then later step fails" "test_known_broken true && false"
+	test_expect_success "passing test afterwards" "true"
+	test_done
+	EOF
+	check_sub_test_lib_test known-broken <<-\EOF
+	> not ok 1 - broken step # TODO known breakage
+	> ok 2 - fixed step # TODO known breakage vanished
+	> not ok 3 - other step fails
+	> #	false && test_known_broken false
+	> not ok 4 - broken step, then later step fails # TODO known breakage
+	> not ok 5 - one of two still broken # TODO known breakage
+	> not ok 6 - broken step in a subshell # TODO known breakage
+	> not ok 7 - fixed step, then later step fails
+	> #	test_known_broken true && false
+	> ok 8 - passing test afterwards
+	> # 1 known breakage(s) vanished; please update test(s)
+	> # still have 4 known breakage(s)
+	> # failed 2 among remaining 3 test(s)
+	> 1..8
+	EOF
+'
+
+test_expect_success 'subtest: test_known_broken in nested tests' '
+	write_and_run_sub_test_lib_test_err known-broken-nested <<-\EOF &&
+	test_expect_success "outer" "
+		test_known_broken true &&
+		test_expect_success \"inner\" \"test_known_broken false\"
+	"
+	test_done
+	EOF
+	check_sub_test_lib_test known-broken-nested <<-\EOF
+	> ok 2 - outer # TODO known breakage vanished
+	> # 1 known breakage(s) vanished; please update test(s)
+	> # still have 1 known breakage(s)
+	> 1..2
+	EOF
+'
+
 test_expect_success 'subtest: mixed results: a mixture of all possible results' '
 	write_and_run_sub_test_lib_test_err mixed-results2 <<-\EOF &&
 	test_expect_success "passing test" "true"

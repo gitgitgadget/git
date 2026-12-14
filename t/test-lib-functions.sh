@@ -932,17 +932,32 @@ test_expect_success () {
 	export test_prereq
 	if ! test_skip "$@"
 	then
-		local test_body
+		local test_body test_known_broken_outer
 		test_body_or_stdin test_body "$2"
 		test -n "$test_skip_test_preamble" ||
 		say >&3 "expecting success of $TEST_NUMBER.$test_count '$1': $test_body"
+		# Save the results of an enclosing test, if any, so that
+		# test_known_broken also works in nested tests.
+		test_known_broken_outer=$(cat "$TEST_KNOWN_BROKEN_FILE" 2>/dev/null || :)
+		rm -f "$TEST_KNOWN_BROKEN_FILE"
 		if test_run_ "$test_body" &&
 		   ! check_test_results_san_file_has_entries_
 		then
-			test_ok_ "$1"
+			if test -s "$TEST_KNOWN_BROKEN_FILE"
+			then
+				test_known_broken_ok_ "$1"
+			else
+				test_ok_ "$1"
+			fi
+		elif test "$(tail -n 1 "$TEST_KNOWN_BROKEN_FILE" 2>/dev/null)" = broken
+		then
+			test_known_broken_failure_ "$1"
 		else
 			test_failure_ "$1" "$test_body"
 		fi
+		rm -f "$TEST_KNOWN_BROKEN_FILE"
+		test -z "$test_known_broken_outer" ||
+		echo "$test_known_broken_outer" >"$TEST_KNOWN_BROKEN_FILE"
 	fi
 	test_finish_
 }
@@ -1246,6 +1261,33 @@ test_might_fail () {
 #	test_expect_success 'Merge with d/f conflicts' '
 #		test_expect_code 1 git merge "merge msg" B master
 #	'
+
+# Run a command that is known to fail, inside test_expect_success.
+# If it fails, the test stops there and is reported as a known
+# breakage.  If it succeeds, the test goes on, and is reported as a
+# vanished known breakage if the rest of it succeeds too.  Any other
+# failure fails the test, unlike with test_expect_failure, which cannot
+# tell a failure of the command under test from any other failure.
+#
+# The outcome is recorded in a file outside of the trash directory,
+# so that it also works from a subshell.
+#
+# Example:
+#
+#	test_expect_success 'describe finds the nearest tag' '
+#		git describe HEAD >actual &&
+#		test_known_broken test_cmp expect actual
+#	'
+test_known_broken () {
+	mkdir -p "$TEST_RESULTS_DIR" || return 1
+	if "$@"
+	then
+		echo fixed >>"$TEST_KNOWN_BROKEN_FILE"
+	else
+		echo broken >>"$TEST_KNOWN_BROKEN_FILE"
+		return 1
+	fi
+}
 
 test_expect_code () {
 	want_code=$1
