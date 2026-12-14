@@ -1,5 +1,7 @@
 #include "unit-test.h"
 #include "list-objects-filter-options.h"
+#include "path-walk.h"
+#include "revision.h"
 #include "strbuf.h"
 
 /* Helper to test gently_parse_list_objects_filter() */
@@ -50,4 +52,28 @@ void test_list_objects_filter_options__combine_auto_fails(void)
 	check_gentle_parse("combine:auto+blob:none", 0, 1, 0);
 	check_gentle_parse("combine:blob:none+auto", 0, 1, 0);
 	check_gentle_parse("combine:auto+auto", 0, 1, 0);
+}
+
+void test_list_objects_filter_options__path_walk_without_repository(void)
+{
+	struct path_walk_info info = PATH_WALK_INFO_INIT;
+	struct rev_info revs = { 0 };
+	struct list_objects_filter_options options = LIST_OBJECTS_FILTER_INIT;
+	const char *spec = "combine:blob:none+sparse:oid=HEAD:patterns";
+
+	parse_list_objects_filter(&options, "blob:none");
+	cl_assert(path_walk_filter_compatible(&info, &options));
+	cl_assert_equal_i(info.blobs, 1);
+	cl_assert_equal_i(options.choice, LOFC_BLOB_NONE);
+	list_objects_filter_release(&options);
+
+	parse_list_objects_filter(&options, spec);
+	cl_assert(!path_walk_filter_compatible(&info, &options));
+	cl_assert_equal_s(list_objects_filter_spec(&options), spec);
+	cl_assert_equal_i(options.sub[0].choice, LOFC_BLOB_NONE);
+
+	info.revs = &revs;
+	cl_assert(!path_walk_filter_compatible(&info, &options));
+	cl_assert_equal_s(list_objects_filter_spec(&options), spec);
+	list_objects_filter_release(&options);
 }

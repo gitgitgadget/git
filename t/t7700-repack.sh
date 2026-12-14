@@ -904,4 +904,29 @@ test_expect_success 'pending objects are repacked appropriately' '
 	)
 '
 
+test_expect_success '--path-walk skips missing promisor trees' '
+	test_when_finished "rm -rf pw-remote pw-client" &&
+	git init pw-remote &&
+	mkdir pw-remote/dir &&
+	test_commit -C pw-remote first dir/file &&
+	git -C pw-remote config set uploadpack.allowfilter 1 &&
+	git -C pw-remote config set uploadpack.allowanysha1inwant 1 &&
+	git clone --no-checkout --filter=tree:0 \
+		"file://$(pwd)/pw-remote" pw-client &&
+	(
+		cd pw-client &&
+
+		# The root tree of the parent is missing, but it is a
+		# promisor object.
+		blob=$(echo local | git hash-object -w --stdin) &&
+		tree=$(printf "100644 blob %s\tlocal\n" "$blob" | git mktree) &&
+		commit=$(git commit-tree -p HEAD -m local "$tree") &&
+		git update-ref refs/heads/local "$commit" &&
+
+		git repack -ad --path-walk 2>err &&
+		test_grep ! "failed to pack objects via path-walk" err &&
+		git cat-file -e "$blob"
+	)
+'
+
 test_done

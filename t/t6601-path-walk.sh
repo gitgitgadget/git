@@ -929,4 +929,49 @@ test_expect_success 'sparse:oid with shared tree OID across cone boundary' '
 	test_cmp_sorted expect out
 '
 
+test_expect_success 'missing promisor trees are not reported' '
+	test_when_finished "rm -rf pw-remote pw-client" &&
+	git init pw-remote &&
+	mkdir pw-remote/dir &&
+	test_commit -C pw-remote first dir/file &&
+	git -C pw-remote config set uploadpack.allowfilter 1 &&
+	git -C pw-remote config set uploadpack.allowanysha1inwant 1 &&
+	git clone --no-checkout --filter=tree:0 \
+		"file://$(pwd)/pw-remote" pw-client &&
+
+	# The root tree of the parent is missing, but it is a promisor
+	# object. The path-walk visits it as a boundary tree.
+	missing=$(git -C pw-remote rev-parse HEAD^{tree}) &&
+	blob=$(echo local | git -C pw-client hash-object -w --stdin) &&
+	tree=$(printf "100644 blob %s\tlocal\n" "$blob" |
+	       git -C pw-client mktree) &&
+	commit=$(git -C pw-client commit-tree -p HEAD -m local "$tree") &&
+
+	test-tool -C pw-client path-walk -- \
+		--exclude-promisor-objects --boundary $commit --not HEAD >out &&
+	test_grep "$tree" out &&
+	test_grep ! "$missing" out
+'
+
+test_expect_success 'unreadable trees are not reported with --ignore-missing-links' '
+	test_when_finished "rm -rf pw-unreadable" &&
+	git init pw-unreadable &&
+	(
+		cd pw-unreadable &&
+
+		# "b" names a blob as a tree, so the tree object exists
+		# but cannot be read as a tree.
+		blob=$(echo content | git hash-object --stdin) &&
+		tree=$(printf "040000 tree %s\tb\n" "$blob" |
+		       git mktree --missing) &&
+		echo content | git hash-object -w --stdin >/dev/null &&
+		commit=$(git commit-tree -m unreadable "$tree") &&
+
+		test_must_fail test-tool path-walk -- $commit &&
+		test-tool path-walk --ignore-missing-links -- $commit >out &&
+		test_grep "tree::$tree" out &&
+		test_grep ! "$blob" out
+	)
+'
+
 test_done

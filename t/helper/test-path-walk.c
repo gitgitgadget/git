@@ -68,7 +68,7 @@ static int emit_block(const char *path, struct oid_array *oids,
 
 int cmd__path_walk(int argc, const char **argv)
 {
-	int res, stdin_pl = 0, pl_sparse_trees = -1;
+	int res, stdin_pl = 0, pl_sparse_trees = -1, ignore_missing_links = 0;
 	struct rev_info revs = REV_INFO_INIT;
 	struct path_walk_info info = PATH_WALK_INFO_INIT;
 	struct path_walk_test_data data = { 0 };
@@ -91,6 +91,8 @@ int cmd__path_walk(int argc, const char **argv)
 			 N_("read a pattern list over stdin")),
 		OPT_BOOL(0, "pl-sparse-trees", &pl_sparse_trees,
 			 N_("toggle pruning of trees by sparse patterns")),
+		OPT_BOOL(0, "ignore-missing-links", &ignore_missing_links,
+			 N_("skip trees that cannot be read")),
 		OPT_PARSE_LIST_OBJECTS_FILTER(&filter_options),
 		OPT_END(),
 	};
@@ -102,10 +104,18 @@ int cmd__path_walk(int argc, const char **argv)
 			     options, path_walk_usage,
 			     PARSE_OPT_KEEP_UNKNOWN_OPT | PARSE_OPT_KEEP_ARGV0);
 
-	if (argc > 1)
-		setup_revisions(argc, argv, &revs, NULL);
-	else
+	if (argc > 1) {
+		struct setup_revision_opt s_r_opt = {
+			.allow_exclude_promisor_objects = 1,
+		};
+
+		/* --exclude-promisor-objects must not trigger fetches. */
+		the_repository->fetch_if_missing = 0;
+		setup_revisions(argc, argv, &revs, &s_r_opt);
+	} else
 		usage(path_walk_usage[0]);
+
+	revs.ignore_missing_links = ignore_missing_links;
 
 	/* Apply the filter after setup_revisions to avoid the --objects check. */
 	if (filter_options.choice)
