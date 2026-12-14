@@ -3891,24 +3891,25 @@ static int add_object_entry_from_pack(const struct object_id *oid,
 	return 0;
 }
 
-static void show_object_pack_hint(struct object *object, const char *name,
-				  void *data)
+/*
+ * Fill in the name hash and delta attributes of an object reached by the
+ * walk over --stdin-packs, adding it to the packing list first in "follow"
+ * mode. Returns the packing list entry, or NULL if the object is not being
+ * packed.
+ */
+static struct object_entry *add_stdin_packs_hint(const struct object_id *oid,
+						 enum object_type type,
+						 const char *name,
+						 enum stdin_packs_mode mode)
 {
-	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
 	struct object_entry *oe;
 
-	if (mode == STDIN_PACKS_MODE_FOLLOW) {
-		if (object->type == OBJ_BLOB &&
-		    !odb_has_object(the_repository->objects, &object->oid, 0))
-			return;
-		add_object_entry(&object->oid, object->type, name, 0);
-		if (object->type == OBJ_COMMIT)
-			return;
-	}
+	if (mode == STDIN_PACKS_MODE_FOLLOW)
+		add_object_entry(oid, type, name, 0);
 
-	oe = packlist_find(&to_pack, &object->oid);
-	if (!oe)
-		return;
+	oe = packlist_find(&to_pack, oid);
+	if (!oe || type == OBJ_COMMIT)
+		return oe;
 
 	/*
 	 * Our 'to_pack' list was constructed by iterating all
@@ -3927,6 +3928,20 @@ static void show_object_pack_hint(struct object *object, const char *name,
 
 	if (mode != STDIN_PACKS_MODE_FOLLOW)
 		stdin_packs_hints_nr++;
+
+	return oe;
+}
+
+static void show_object_pack_hint(struct object *object, const char *name,
+				  void *data)
+{
+	enum stdin_packs_mode mode = *(enum stdin_packs_mode *)data;
+
+	if (mode == STDIN_PACKS_MODE_FOLLOW && object->type == OBJ_BLOB &&
+	    !odb_has_object(the_repository->objects, &object->oid, 0))
+		return;
+
+	add_stdin_packs_hint(&object->oid, object->type, name, mode);
 }
 
 static void show_commit_pack_hint(struct commit *commit, void *data)
