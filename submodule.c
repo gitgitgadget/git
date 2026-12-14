@@ -138,6 +138,24 @@ int update_path_in_gitmodules(const char *oldpath, const char *newpath)
 	return ret;
 }
 
+static int get_gitmodules_section_for_path(struct index_state *istate,
+					 const char *path,
+					 struct strbuf *sect)
+{
+	const struct submodule *submodule;
+
+	if (is_gitmodules_unmerged(istate))
+		die(_("Cannot change unmerged .gitmodules, resolve merge conflicts first"));
+
+	submodule = submodule_from_path(the_repository, null_oid(the_hash_algo), path);
+	if (!submodule || !submodule->name) {
+		warning(_("Could not find section in .gitmodules where path=%s"), path);
+		return -1;
+	}
+	strbuf_addf(sect, "submodule.%s", submodule->name);
+	return 0;
+}
+
 /*
  * Try to remove the "submodule.<name>" section from .gitmodules where the given
  * path is configured. Return 0 only if a .gitmodules file was found, a section
@@ -146,21 +164,13 @@ int update_path_in_gitmodules(const char *oldpath, const char *newpath)
 int remove_path_from_gitmodules(const char *path)
 {
 	struct strbuf sect = STRBUF_INIT;
-	const struct submodule *submodule;
 
 	if (!file_exists(GITMODULES_FILE)) /* Do nothing without .gitmodules */
 		return -1;
 
-	if (is_gitmodules_unmerged(the_repository->index))
-		die(_("Cannot change unmerged .gitmodules, resolve merge conflicts first"));
-
-	submodule = submodule_from_path(the_repository, null_oid(the_hash_algo), path);
-	if (!submodule || !submodule->name) {
-		warning(_("Could not find section in .gitmodules where path=%s"), path);
+	if (get_gitmodules_section_for_path(the_repository->index, path, &sect) < 0)
 		return -1;
-	}
-	strbuf_addstr(&sect, "submodule.");
-	strbuf_addstr(&sect, submodule->name);
+
 	if (repo_config_rename_section_in_file(the_repository, GITMODULES_FILE, sect.buf, NULL) < 0) {
 		/* Maybe the user already did that, don't error out here */
 		warning(_("Could not remove .gitmodules entry for %s"), path);
