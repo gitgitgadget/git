@@ -301,6 +301,7 @@ cat >expect.modified_untracked <<EOF
 EOF
 
 cat >expect.cached <<EOF
+MM .gitmodules
 D  submod
 EOF
 
@@ -382,7 +383,7 @@ test_expect_success 'rm of a populated submodule with different HEAD fails unles
 	test_must_fail git config -f .gitmodules submodule.sub.path
 '
 
-test_expect_success 'rm --cached leaves work tree of populated submodules and .gitmodules alone' '
+test_expect_success 'rm --cached leaves work tree of populated submodules and .gitmodules alone, stages .gitmodules' '
 	git reset --hard &&
 	git submodule update &&
 	git rm --cached submod &&
@@ -391,7 +392,60 @@ test_expect_success 'rm --cached leaves work tree of populated submodules and .g
 	git status -s -uno >actual &&
 	test_cmp expect.cached actual &&
 	git config -f .gitmodules submodule.sub.url &&
-	git config -f .gitmodules submodule.sub.path
+	git config -f .gitmodules submodule.sub.path &&
+	git show :.gitmodules >gitmodules.index &&
+	test_when_finished "rm -f gitmodules.index" &&
+	test_must_fail git config -f gitmodules.index submodule.sub.url &&
+	test_must_fail git config -f gitmodules.index submodule.sub.path
+'
+
+test_expect_success 'rm --cached updates staged .gitmodules without a working tree' '
+	git reset --hard &&
+	git submodule update &&
+	git clone --bare "$(pwd)" "$(pwd)/bare.git" &&
+	git -C bare.git read-tree HEAD &&
+	git -C bare.git rm --cached submod &&
+	git -C bare.git ls-files >bare.ls &&
+	test_when_finished "rm -rf bare.git bare.ls" &&
+	test_grep ! "^submod$" bare.ls &&
+	git -C bare.git show :.gitmodules >gitmodules.index &&
+	test_must_fail git config -f gitmodules.index submodule.sub.url &&
+	test_must_fail git config -f gitmodules.index submodule.sub.path
+'
+
+test_expect_success 'rm -n --cached does not touch staged .gitmodules' '
+	git reset --hard &&
+	git submodule update &&
+	oid=$(git rev-parse :.gitmodules) &&
+	git rm -n --cached submod &&
+	test_path_is_dir submod &&
+	test "$(git rev-parse :.gitmodules)" = "$oid"
+'
+
+test_expect_success 'rm --cached keeps other sections in staged .gitmodules' '
+	git reset --hard &&
+	git submodule update &&
+	git config -f .gitmodules submodule.other.path other &&
+	echo "# keep me" >>.gitmodules &&
+	git add .gitmodules &&
+	git rm --cached submod &&
+	git show :.gitmodules >gitmodules.index &&
+	test_when_finished "rm -f gitmodules.index" &&
+	test_grep "^# keep me$" gitmodules.index &&
+	git config -f gitmodules.index submodule.other.path &&
+	test_must_fail git config -f gitmodules.index submodule.sub.url &&
+	test_must_fail git config -f gitmodules.index submodule.sub.path
+'
+
+test_expect_success 'rm --cached refuses non-blob staged .gitmodules' '
+	git reset --hard &&
+	git submodule update &&
+	oid=$(git rev-parse HEAD^{tree}) &&
+	git update-index --add --cacheinfo 160000,$oid,.gitmodules &&
+	rm .gitmodules &&
+	test_must_fail git rm --cached submod 2>err &&
+	test_grep "staged .*.gitmodules. is not a blob" err &&
+	test "$(git rev-parse :.gitmodules)" = "$oid"
 '
 
 test_expect_success 'rm --dry-run does not touch the submodule or .gitmodules' '
