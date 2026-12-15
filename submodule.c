@@ -171,6 +171,126 @@ int remove_path_from_gitmodules(const char *path)
 	return 0;
 }
 
+struct gitmodules_name_lookup {
+	const char *path;
+	char *name;
+};
+
+static int gitmodules_name_lookup_cb(const char *var, const char *value,
+				     const struct config_context *ctx UNUSED,
+				     void *data)
+{
+	struct gitmodules_name_lookup *lookup = data;
+	const char *subsection, *key;
+	size_t subsection_len;
+	struct strbuf name = STRBUF_INIT;
+
+	/* Only the first "submodule.<name>.path = <path>" entry wins. */
+	if (!value || lookup->name ||
+	    parse_config_key(var, "submodule", &subsection, &subsection_len,
+			     &key) < 0 ||
+	    !subsection || strcmp(key, "path") || strcmp(value, lookup->path))
+		goto done;
+
+	strbuf_add(&name, subsection, subsection_len);
+	if (check_submodule_name(name.buf) < 0)
+		goto done;
+
+	lookup->name = strbuf_detach(&name, NULL);
+done:
+	strbuf_release(&name);
+	return 0;
+}
+
+/*
+ * Find the "submodule.<name>" section that contains the "path = <path>"
+ * entry in the .gitmodules config held in the `buf`/`size` memory buffer.
+ * Return the name of the matching submodule in `name` on success, -1
+ * otherwise.
+ */
+static int gitmodules_name_for_path(const char *buf, size_t size,
+				    const char *path, char **name)
+{
+	struct gitmodules_name_lookup lookup = { path, NULL };
+
+	if (git_config_from_mem(gitmodules_name_lookup_cb, CONFIG_ORIGIN_BLOB,
+				GITMODULES_FILE, buf, size, &lookup, 0, NULL) < 0)
+		return -1;
+	*name = lookup.name;
+	return lookup.name ? 0 : -1;
+}
+
+/*
+ * Remove the "submodule.<name>" section from the .gitmodules blob staged
+ * in istate, without touching the working tree or the submodule cache.
+ * Return 0 if the staged blob was updated, -1 otherwise.
+ */
+int remove_path_from_gitmodules_in_index(struct index_state *istate,
+					 const char *path)
+{
+	struct strbuf sect = STRBUF_INIT;
+	struct strbuf updated = STRBUF_INIT;
+	const struct cache_entry *ce;
+	struct cache_entry *new_ce;
+	struct object_id new_oid;
+	enum object_type type;
+	size_t size;
+	void *blob;
+	char *name = NULL;
+	int pos, ret = -1;
+
+	if (is_gitmodules_unmerged(istate))
+		die(_("Cannot change unmerged .gitmodules, resolve merge conflicts first"));
+
+	pos = index_name_pos(istate, GITMODULES_FILE, strlen(GITMODULES_FILE));
+	if (pos < 0)
+		return -1; /* Nothing to do without a staged .gitmodules */
+
+	ce = istate->cache[pos];
+	blob = odb_read_object(the_repository->objects, &ce->oid, &type, &size);
+	if (!blob)
+		die(_("unable to read staged '%s'"), GITMODULES_FILE);
+	if (type != OBJ_BLOB)
+		die(_("staged '%s' is not a blob"), GITMODULES_FILE);
+
+	if (gitmodules_name_for_path(blob, size, path, &name) < 0) {
+		warning(_("Could not find section in .gitmodules where path=%s"),
+			path);
+		goto out;
+	}
+
+	strbuf_addf(&sect, "submodule.%s", name);
+	if (git_config_remove_section_in_mem(sect.buf, blob, size, &updated) <= 0) {
+		/* Maybe the user already did that, don't error out here */
+		warning(_("Could not remove .gitmodules entry for %s"), path);
+		goto out;
+	}
+
+	if (odb_write_object_ext(the_repository->objects, updated.buf,
+				 updated.len, OBJ_BLOB, &new_oid, NULL,
+				 ODB_WRITE_OBJECT_PERSIST) < 0) {
+		warning(_("Could not remove .gitmodules entry for %s"), path);
+		goto out;
+	}
+
+	new_ce = make_empty_cache_entry(istate, strlen(GITMODULES_FILE));
+	oidcpy(&new_ce->oid, &new_oid);
+	memcpy(new_ce->name, GITMODULES_FILE, strlen(GITMODULES_FILE));
+	new_ce->ce_flags = create_ce_flags(0);
+	new_ce->ce_namelen = strlen(GITMODULES_FILE);
+	new_ce->ce_mode = ce->ce_mode;
+	if (add_index_entry(istate, new_ce, ADD_CACHE_OK_TO_REPLACE))
+		die(_("staging updated .gitmodules failed"));
+
+	ret = 0;
+out:
+	free(blob);
+	free(name);
+	strbuf_release(&sect);
+	strbuf_release(&updated);
+	return ret;
+}
+
 void stage_updated_gitmodules(struct index_state *istate)
 {
 	if (add_file_to_index(istate, GITMODULES_FILE, 0))
