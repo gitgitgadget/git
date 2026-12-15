@@ -819,4 +819,88 @@ test_expect_success 'start after with packed refs and some loose refs' '
 	)
 '
 
+test_expect_success REFFILES 'start after, marker past the last directory of loose refs' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+		test_commit default &&
+
+		git update-ref --stdin <<-\EOF &&
+		create refs/heads/z/one @
+		create refs/odd/spot @
+		commit
+		EOF
+
+		cat >expect <<-\EOF &&
+		refs/odd/spot
+		refs/tags/default
+		EOF
+
+		git for-each-ref --format="%(refname)" --start-after=refs/heads/zz >actual &&
+		test_cmp expect actual
+	)
+'
+
+test_expect_success REFFILES 'start after, loose refs sorting before the directory of the marker' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+		test_commit default &&
+
+		git update-ref --stdin <<-\EOF &&
+		create refs/tags/a-b @
+		create refs/tags/a.b @
+		create refs/tags/a/b @
+		create refs/tags/a/zz @
+		commit
+		EOF
+
+		cat >expect <<-\EOF &&
+		refs/tags/a/zz
+		refs/tags/default
+		EOF
+
+		git for-each-ref --format="%(refname)" --start-after=refs/tags/a/m >actual &&
+		test_cmp expect actual
+	)
+'
+
+test_expect_success REFFILES 'start after, marker in a directory without loose refs' '
+	test_when_finished "rm -rf repo" &&
+	git init repo &&
+	(
+		cd repo &&
+		test_commit default &&
+
+		git update-ref --stdin <<-\EOF &&
+		create refs/tags/a @
+		create refs/tags/b0 @
+		create refs/tags/c/one @
+		create refs/tags/e @
+		commit
+		EOF
+
+		cat >expect <<-\EOF &&
+		refs/tags/b0
+		refs/tags/c/one
+		refs/tags/default
+		refs/tags/e
+		EOF
+
+		git for-each-ref --format="%(refname)" --start-after=refs/tags/b/x >actual &&
+		test_cmp expect actual &&
+
+		cat >expect <<-\EOF &&
+		refs/tags/c/one
+		refs/tags/default
+		refs/tags/e
+		EOF
+
+		git for-each-ref --format="%(refname)" --start-after=refs/tags/bb/x/y >actual &&
+		test_cmp expect actual
+	)
+'
+
 test_done

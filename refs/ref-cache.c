@@ -478,7 +478,6 @@ static int cache_ref_iterator_seek(struct ref_iterator *ref_iterator,
 		return cache_ref_iterator_set_prefix(iter, refname);
 	} else if (refname && *refname) {
 		struct cache_ref_iterator_level *level;
-		const char *slash = refname;
 		struct ref_dir *dir;
 
 		dir = get_ref_dir(iter->cache->root);
@@ -495,52 +494,42 @@ static int cache_ref_iterator_seek(struct ref_iterator *ref_iterator,
 		FREE_AND_NULL(iter->prefix);
 
 		/*
-		 * Breakdown the provided seek path and assign the correct
-		 * indexing to each level as needed.
+		 * Directory names end in '/', so everything below a directory
+		 * sorts directly after it. Skip entries that sort before the
+		 * seek path and descend into directories containing it, then
+		 * continue iterating from the first entry not skipped.
 		 */
-		do {
-			int idx;
-			size_t len;
-			int cmp = 0;
+		while (1) {
+			struct ref_entry *entry = NULL;
+			int idx, cmp = 0;
 
 			sort_ref_dir(dir);
 
-			slash = strchr(slash, '/');
-			len = slash ? (size_t)(slash - refname) : strlen(refname);
-
 			for (idx = 0; idx < dir->nr; idx++) {
-				cmp = strncmp(refname, dir->entries[idx]->name, len);
-				if (cmp <= 0)
+				entry = dir->entries[idx];
+				cmp = strcmp(entry->name, refname);
+				if (cmp >= 0 ||
+				    ((entry->flag & REF_DIR) &&
+				     starts_with(refname, entry->name)))
 					break;
 			}
-			/* don't overflow the index */
-			idx = idx >= dir->nr ? dir->nr - 1 : idx;
 
-			if (slash)
-				slash = slash + 1;
-
-			level->index = idx;
-			if (dir->entries[idx]->flag & REF_DIR) {
-				/* push down a level */
-				dir = get_ref_dir(dir->entries[idx]);
-
-				ALLOC_GROW(iter->levels, iter->levels_nr + 1,
-					   iter->levels_alloc);
-				level = &iter->levels[iter->levels_nr++];
-				level->dir = dir;
-				level->index = -1;
-				level->prefix_state = PREFIX_CONTAINS_DIR;
-			} else {
-				/* reduce the index so the leaf node is iterated over */
-				if (cmp <= 0 && !slash)
-					level->index = idx - 1;
-				/*
-				 * while the seek path may not be exhausted, our
-				 * match is exhausted at a leaf node.
-				 */
+			if (idx == dir->nr || cmp >= 0) {
+				level->index = idx - 1;
 				break;
 			}
-		} while (slash && dir->nr);
+
+			/* push down a level */
+			level->index = idx;
+			dir = get_ref_dir(entry);
+
+			ALLOC_GROW(iter->levels, iter->levels_nr + 1,
+				   iter->levels_alloc);
+			level = &iter->levels[iter->levels_nr++];
+			level->dir = dir;
+			level->index = -1;
+			level->prefix_state = PREFIX_CONTAINS_DIR;
+		}
 	}
 
 	return 0;
