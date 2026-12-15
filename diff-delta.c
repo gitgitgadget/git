@@ -316,6 +316,47 @@ size_t sizeof_delta_index(struct delta_index *index)
  */
 #define MAX_OP_SIZE	(5 + 5 + 1 + RABIN_WINDOW + 7)
 
+#if GIT_BYTE_ORDER == GIT_LITTLE_ENDIAN && \
+    (defined(__GNUC__) || __has_builtin(__builtin_ctzll))
+static unsigned int first_diff_byte(uint64_t diff)
+{
+	return __builtin_ctzll(diff) >> 3;
+}
+#define HAVE_FIRST_DIFF_BYTE 1
+#elif GIT_BYTE_ORDER == GIT_BIG_ENDIAN && \
+      (defined(__GNUC__) || __has_builtin(__builtin_clzll))
+static unsigned int first_diff_byte(uint64_t diff)
+{
+	return __builtin_clzll(diff) >> 3;
+}
+#define HAVE_FIRST_DIFF_BYTE 1
+#endif
+
+static size_t match_length(const unsigned char *src,
+			   const unsigned char *ref,
+			   size_t max_len)
+{
+	size_t matched = 0;
+
+	while (max_len - matched >= sizeof(uint64_t)) {
+		uint64_t a, b;
+
+		memcpy(&a, src + matched, sizeof(a));
+		memcpy(&b, ref + matched, sizeof(b));
+		if (a != b) {
+#ifdef HAVE_FIRST_DIFF_BYTE
+			return matched + first_diff_byte(a ^ b);
+#else
+			break;
+#endif
+		}
+		matched += sizeof(uint64_t);
+	}
+	while (matched < max_len && src[matched] == ref[matched])
+		matched++;
+	return matched;
+}
+
 void *
 create_delta(const struct delta_index *index,
 	     const void *trg_buf, size_t trg_size,
@@ -382,6 +423,7 @@ create_delta(const struct delta_index *index,
 				const unsigned char *ref = entry->ptr;
 				const unsigned char *src = data;
 				unsigned int ref_size = ref_top - ref;
+				size_t matched;
 				if (entry->val != val)
 					continue;
 				if (ref_size > top - src)
@@ -390,11 +432,10 @@ create_delta(const struct delta_index *index,
 					break;
 				if (ref[msize] != src[msize])
 					continue;
-				while (ref_size-- && *src++ == *ref)
-					ref++;
-				if (msize < ref - entry->ptr) {
+				matched = match_length(src, ref, ref_size);
+				if (msize < matched) {
 					/* this is our best match so far */
-					msize = ref - entry->ptr;
+					msize = matched;
 					moff = entry->ptr - ref_data;
 					if (msize >= 4096) /* good enough */
 						break;
