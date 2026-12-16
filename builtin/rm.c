@@ -26,8 +26,9 @@
 #include "pathspec.h"
 
 static const char * const builtin_rm_usage[] = {
-	N_("git rm [-f | --force] [-n] [-r] [--cached] [--ignore-unmatch]\n"
-	   "       [--quiet] [--pathspec-from-file=<file> [--pathspec-file-nul]]\n"
+	N_("git rm [-f | --force] [-n] [-r] [-W | --worktree] [-S | --staged]\n"
+	   "       [--cached] [--ignore-unmatch] [--quiet]\n"
+	   "       [--pathspec-from-file=<file> [--pathspec-file-nul]]\n"
 	   "       [--] [<pathspec>...]"),
 	NULL
 };
@@ -97,7 +98,7 @@ static void submodules_absorb_gitdir_if_needed(void)
 	}
 }
 
-static int check_local_mod(struct object_id *head, int index_only)
+static int check_local_mod(struct object_id *head, int worktree, int staged)
 {
 	/*
 	 * Items in list are already sorted in the cache order,
@@ -164,7 +165,7 @@ static int check_local_mod(struct object_id *head, int index_only)
 		 * the current commit in the index.
 		 *
 		 * In such a case, you would need to --force the
-		 * removal.  However, "rm --cached" (remove only from
+		 * removal.  However, "rm --staged" (remove only from
 		 * the index) is safe if the index matches the file in
 		 * the work tree or the HEAD commit, as it means that
 		 * the content being removed is available elsewhere.
@@ -196,16 +197,21 @@ static int check_local_mod(struct object_id *head, int index_only)
 		/*
 		 * If the index does not match the file in the work
 		 * tree and if it does not match the HEAD commit
-		 * either, (1) "git rm" without --cached definitely
-		 * will lose information; (2) "git rm --cached" will
-		 * lose information unless it is about removing an
-		 * "intent to add" entry.
+		 * either, (1) "git rm" definitely will lose information;
+		 * (2) "git rm --staged" will lose information unless it
+		 * is about removing an "intent to add" entry.
+		 * "git rm --worktree" keeps the index entry, so only
+		 * local changes are at risk.
 		 */
-		if (local_changes && staged_changes) {
-			if (!index_only || !ce_intent_to_add(ce))
+		if (worktree && !staged) {
+			if (local_changes)
+				string_list_append(&files_local, name);
+		}
+		else if (local_changes && staged_changes) {
+			if (worktree || !ce_intent_to_add(ce))
 				string_list_append(&files_staged, name);
 		}
-		else if (!index_only) {
+		else if (worktree) {
 			if (staged_changes)
 				string_list_append(&files_cached, name);
 			if (local_changes)
@@ -226,7 +232,7 @@ static int check_local_mod(struct object_id *head, int index_only)
 			     "staged in the index:",
 			     "the following files have changes "
 			     "staged in the index:", files_cached.nr),
-			  _("\n(use --cached to keep the file,"
+			  _("\n(use --staged to keep the file,"
 			    " or -f to force removal)"),
 			  &errs);
 	string_list_clear(&files_cached, 0);
@@ -235,15 +241,17 @@ static int check_local_mod(struct object_id *head, int index_only)
 			  Q_("the following file has local modifications:",
 			     "the following files have local modifications:",
 			     files_local.nr),
-			  _("\n(use --cached to keep the file,"
-			    " or -f to force removal)"),
+			  staged ? _("\n(use --staged to keep the file,"
+				     " or -f to force removal)")
+				 : _("\n(use -f to force removal)"),
 			  &errs);
 	string_list_clear(&files_local, 0);
 
 	return errs;
 }
 
-static int show_only = 0, force = 0, index_only = 0, recursive = 0, quiet = 0;
+static int show_only = 0, force = 0, recursive = 0, quiet = 0;
+static int worktree = -1, staged = -1;
 static int ignore_unmatch = 0, pathspec_file_nul;
 static int include_sparse;
 static char *pathspec_from_file;
@@ -251,7 +259,9 @@ static char *pathspec_from_file;
 static struct option builtin_rm_options[] = {
 	OPT__DRY_RUN(&show_only, N_("dry run")),
 	OPT__QUIET(&quiet, N_("do not list removed files")),
-	OPT_BOOL( 0 , "cached",         &index_only, N_("only remove from the index")),
+	OPT_BOOL('S', "staged",         &staged,     N_("remove from the index")),
+	OPT_BOOL('W', "worktree",       &worktree,   N_("remove from the working tree")),
+	OPT_BOOL( 0 , "cached",         &staged,     N_("synonym for --staged")),
 	OPT__FORCE(&force, N_("override the up-to-date check"), PARSE_OPT_NOCOMPLETE),
 	OPT_BOOL('r', NULL,             &recursive,  N_("allow recursive removal")),
 	OPT_BOOL( 0 , "ignore-unmatch", &ignore_unmatch,
@@ -277,6 +287,19 @@ int cmd_rm(int argc,
 	argc = parse_options(argc, argv, prefix, builtin_rm_options,
 			     builtin_rm_usage, 0);
 
+	if (worktree == -1 && staged == -1) {
+		worktree = 1;
+		staged = 1;
+	} else {
+		if (worktree == -1)
+			worktree = 0;
+		if (staged == -1)
+			staged = 0;
+		if (!worktree && !staged)
+			die(_("neither '%s' or '%s' is specified"),
+			    "--staged", "--worktree");
+	}
+
 	parse_pathspec(&pathspec, 0,
 		       PATHSPEC_PREFER_CWD,
 		       prefix, argv);
@@ -295,7 +318,7 @@ int cmd_rm(int argc,
 	if (!pathspec.nr)
 		die(_("No pathspec was given. Which files should I remove?"));
 
-	if (!index_only)
+	if (worktree)
 		setup_work_tree(the_repository);
 
 	prepare_repo_settings(the_repository);
@@ -324,6 +347,10 @@ int cmd_rm(int argc,
 		ALLOC_GROW(list.entry, list.nr + 1, list.alloc);
 		list.entry[list.nr].name = xstrdup(ce->name);
 		list.entry[list.nr].is_submodule = S_ISGITLINK(ce->ce_mode);
+		if (list.entry[list.nr].is_submodule && worktree && !staged)
+			die(_("cannot remove submodule '%s' with '%s' alone\n"
+			      "(use 'git submodule deinit' to remove its working tree)"),
+			    ce->name, "--worktree");
 		if (list.entry[list.nr++].is_submodule &&
 		    !is_staging_gitmodules_ok(the_repository->index))
 			die(_("please stage your changes to .gitmodules or stash them to proceed"));
@@ -365,7 +392,7 @@ int cmd_rm(int argc,
 	clear_pathspec(&pathspec);
 	free(seen);
 
-	if (!index_only)
+	if (worktree)
 		submodules_absorb_gitdir_if_needed();
 
 	/*
@@ -382,7 +409,7 @@ int cmd_rm(int argc,
 		struct object_id oid;
 		if (repo_get_oid(the_repository, "HEAD", &oid))
 			oidclr(&oid, the_repository->hash_algo);
-		if (check_local_mod(&oid, index_only))
+		if (check_local_mod(&oid, worktree, staged))
 			exit(1);
 	}
 
@@ -395,7 +422,7 @@ int cmd_rm(int argc,
 		if (!quiet)
 			printf("rm '%s'\n", path);
 
-		if (remove_file_from_index(the_repository->index, path))
+		if (staged && remove_file_from_index(the_repository->index, path))
 			die(_("git rm: unable to remove %s"), path);
 	}
 
@@ -403,14 +430,14 @@ int cmd_rm(int argc,
 		return 0;
 
 	/*
-	 * Then, unless we used "--cached", remove the filenames from
+	 * Then, if "--worktree" is in effect, remove the filenames from
 	 * the workspace. If we fail to remove the first one, we
 	 * abort the "git rm" (but once we've successfully removed
 	 * any file at all, we'll go ahead and commit to it all:
 	 * by then we've already committed ourselves and can't fail
 	 * in the middle)
 	 */
-	if (!index_only) {
+	if (worktree) {
 		int removed = 0, gitmodules_modified = 0;
 		struct strbuf buf = STRBUF_INIT;
 		int flag = force ? REMOVE_DIR_PURGE_ORIGINAL_CWD : 0;
