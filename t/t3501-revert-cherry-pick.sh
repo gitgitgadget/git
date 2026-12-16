@@ -68,7 +68,8 @@ test_expect_success 'cherry-pick after renaming branch' '
 	git cherry-pick added &&
 	test_cmp_rev rename2 HEAD^ &&
 	test_grep "Add extra line at the end" opos &&
-	git reflog -1 | grep cherry-pick
+	git reflog -1 >out &&
+	test_grep cherry-pick out
 
 '
 
@@ -79,7 +80,8 @@ test_expect_success 'revert after renaming branch' '
 	test_cmp_rev rename1 HEAD^ &&
 	test_path_is_file spoo &&
 	test_cmp_rev initial:oops HEAD:spoo &&
-	git reflog -1 | grep revert
+	git reflog -1 >out &&
+	test_grep revert out
 
 '
 
@@ -145,7 +147,8 @@ test_expect_success 'cherry-pick "-" works with arguments' '
 	git checkout main &&
 	git cherry-pick -s - &&
 	echo "Signed-off-by: C O Mitter <committer@example.com>" >expect &&
-	git cat-file commit HEAD | grep ^Signed-off-by: >signoff &&
+	git cat-file commit HEAD >out &&
+	grep ^Signed-off-by: out >signoff &&
 	test_cmp expect signoff &&
 	echo change >expect &&
 	test_cmp expect actual
