@@ -24,7 +24,7 @@ test_expect_success 'setup: create a few commits with notes' '
 	git commit -m 3rd &&
 	third=$(git rev-parse HEAD) &&
 	COMMIT_FILE=$(echo $third | sed "s!^..!.git/objects/&/!") &&
-	test -f $COMMIT_FILE &&
+	test_path_is_file "$COMMIT_FILE" &&
 	test-tool chmtime =+0 $COMMIT_FILE &&
 	git notes add -m "Note #3"
 '
