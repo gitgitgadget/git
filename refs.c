@@ -809,6 +809,24 @@ static char *substitute_branch_name(struct repository *r,
 	return NULL;
 }
 
+char *lookup_ref_alias(struct repository *r, const char *name, int len)
+{
+	struct strbuf key = STRBUF_INIT;
+	char *target = NULL;
+
+	if (len <= 0)
+		return NULL;
+
+	strbuf_addf(&key, "refalias.%.*s", len, name);
+	if (git_config_key_is_valid(key.buf)) {
+		/* If the key is not found, target won't be updated and will still be NULL. */
+	    repo_config_get_string(r, key.buf, &target);
+	}
+	strbuf_release(&key);
+
+	return target;
+}
+
 void copy_branchname(struct repository *repo,
 		     struct strbuf *sb, const char *name,
 		     enum interpret_branch_kind allowed)
@@ -858,13 +876,27 @@ int check_tag_ref(struct strbuf *sb, const char *name)
 	return check_refname_format(sb->buf, 0);
 }
 
-int repo_dwim_ref(struct repository *r, const char *str, int len,
+int repo_dwim_ref_noalias(struct repository *r, const char *str, int len,
 		  struct object_id *oid, char **ref, int nonfatal_dangling_mark)
 {
 	char *last_branch = substitute_branch_name(r, &str, &len,
 						   nonfatal_dangling_mark);
 	int   refs_found  = expand_ref(r, str, len, oid, ref);
 	free(last_branch);
+	return refs_found;
+}
+
+int repo_dwim_ref(struct repository *r, const char *str, int len,
+		  struct object_id *oid, char **ref, int nonfatal_dangling_mark)
+{
+	int refs_found;
+	char *alias = lookup_ref_alias(r, str, len);
+	if (alias) {
+		refs_found = repo_dwim_ref_noalias(r, alias, strlen(alias), oid, ref, nonfatal_dangling_mark);
+		free(alias);
+	} else {
+		refs_found = repo_dwim_ref_noalias(r, str, len, oid, ref, nonfatal_dangling_mark);
+	}
 	return refs_found;
 }
 
@@ -907,10 +939,17 @@ int repo_dwim_log(struct repository *r, const char *str, int len,
 		  struct object_id *oid, char **log)
 {
 	struct ref_store *refs = get_main_ref_store(r);
-	char *last_branch = substitute_branch_name(r, &str, &len, 0);
+	char *alias = lookup_ref_alias(r, str, len);
+	char *last_branch;
 	const char **p;
 	int logs_found = 0;
 	struct strbuf path = STRBUF_INIT;
+
+	if (alias) {
+		str = alias;
+		len = strlen(alias);
+	}
+	last_branch = substitute_branch_name(r, &str, &len, 0);
 
 	*log = NULL;
 	for (p = ref_rev_parse_rules; *p; p++) {
@@ -941,6 +980,7 @@ int repo_dwim_log(struct repository *r, const char *str, int len,
 	}
 	strbuf_release(&path);
 	free(last_branch);
+	free(alias);
 	return logs_found;
 }
 

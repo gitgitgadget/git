@@ -106,6 +106,21 @@ test_expect_success 'checkout -b to a new branch, set to HEAD' '
 	do_checkout branch2
 '
 
+test_expect_success 'checkout -b does not resolve ref aliases' '
+	test_when_finished "
+		git checkout branch1 &&
+		test_might_fail git branch -D literal-alias" &&
+	test_config refalias.literal-alias branch1 &&
+	git checkout branch1 &&
+	git checkout -b literal-alias &&
+	echo refs/heads/literal-alias >expect &&
+	git symbolic-ref HEAD >actual &&
+	test_cmp expect actual &&
+	git rev-parse refs/heads/branch1 >expect &&
+	git rev-parse refs/heads/literal-alias >actual &&
+	test_cmp expect actual
+'
+
 test_expect_success 'checkout -b to a merge base' '
 	test_when_finished "
 		git checkout branch1 &&
@@ -283,6 +298,31 @@ test_expect_success 'checkout -b rejects an invalid start point' '
 test_expect_success 'checkout -b rejects an extra path argument' '
 	test_must_fail git checkout -b branch5 branch1 file1 2>err &&
 	test_grep "Cannot update paths and switch to branch" err
+'
+
+test_expect_success 'checkout resolves aliases to local branch paths' '
+	git checkout branch1 &&
+	git branch alias-target branch1 &&
+	git branch alias-other branch1 &&
+	test_config refalias.branch1 alias-target &&
+	test_config refalias.previous "@{-1}" &&
+
+	git checkout BRANCH1 &&
+	echo "refs/heads/alias-target" >expect &&
+	git symbolic-ref HEAD >actual &&
+	test_cmp expect actual &&
+	echo "checkout: moving from branch1 to alias-target" >expect &&
+	git reflog -1 --format=%gs >actual &&
+	test_cmp expect actual &&
+
+	git checkout alias-other &&
+	git checkout previous &&
+	echo "refs/heads/alias-target" >expect &&
+	git symbolic-ref HEAD >actual &&
+	test_cmp expect actual &&
+	echo "checkout: moving from alias-other to alias-target" >expect &&
+	git reflog -1 --format=%gs >actual &&
+	test_cmp expect actual
 '
 
 test_done
