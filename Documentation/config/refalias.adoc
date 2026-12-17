@@ -1,0 +1,16 @@
+refalias.*::
+	An alias for a reference name. When Git resolves a reference name, it
+	replaces a matching alias with its configured value before applying the
+	usual reference-name lookup rules. Alias names follow Git config key
+	syntax and are matched case-insensitively. Aliases are not expanded
+	recursively, and they take precedence over a reference with the same
+	name. This affects reference inputs, not names being created or updated.
++
+For example:
++
+----
+[refalias]
+	sb = staging/release-2026q2
+----
++
+Then `git show sb` resolves `staging/release-2026q2`.

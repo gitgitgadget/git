@@ -47,6 +47,16 @@ test_expect_success setup '
 
 '
 
+test_expect_success 'log resolves ref aliases and aliased reflogs' '
+	test_config refalias.log-alias main &&
+	git log --format=%s main >expect &&
+	git log --format=%s LOG-ALIAS >actual &&
+	test_cmp expect actual &&
+	git log -g --format=%gs main >expect &&
+	git log -g --format=%gs LOG-ALIAS >actual &&
+	test_cmp expect actual
+'
+
 printf "sixth\nfifth\nfourth\nthird\nsecond\ninitial" > expect
 test_expect_success 'pretty' '
 
