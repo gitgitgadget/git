@@ -782,7 +782,9 @@ static int do_recursive_merge(struct repository *r,
 	base_tree = base ? repo_get_commit_tree(r, base) : empty_tree(r);
 
 	for (i = 0; i < opts->xopts.nr; i++)
-		parse_merge_opt(&o, opts->xopts.v[i]);
+		if (parse_merge_opt(&o, opts->xopts.v[i]))
+			return error(_("unknown strategy option: -X%s"),
+				     opts->xopts.v[i]);
 
 	memset(&result, 0, sizeof(result));
 	merge_incore_nonrecursive(&o, base_tree, head_tree, next_tree, &result);
