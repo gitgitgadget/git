@@ -16,6 +16,10 @@ do
 		echo xyzzy >infocom &&
 
 		git diff-files -p >out &&
+		test_file_not_empty out &&
+
+		git -c core.useNanosec=true -c core.checkStat=minimal \
+			diff-files -p >out &&
 		test_file_not_empty out
 	'
 	sleep 1
