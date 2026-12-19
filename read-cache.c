@@ -492,13 +492,17 @@ static int ce_match_stat_basic(const struct cache_entry *ce, struct stat *st)
 static int is_racy_stat(const struct index_state *istate,
 			const struct stat_data *sd)
 {
-	return (istate->timestamp.sec &&
-		/* nanosecond timestamped files can also be racy! */
-		(repo_config_values(istate->repo)->use_nanosec
-		 ? (istate->timestamp.sec < sd->sd_mtime.sec ||
-		    (istate->timestamp.sec == sd->sd_mtime.sec &&
-		     istate->timestamp.nsec <= sd->sd_mtime.nsec))
-		 : istate->timestamp.sec <= sd->sd_mtime.sec));
+	struct repo_config_values *cfg;
+
+	if (!istate->timestamp.sec)
+		return 0;
+	if (istate->timestamp.sec != sd->sd_mtime.sec)
+		return istate->timestamp.sec < sd->sd_mtime.sec;
+
+	/* Only use precision that match_stat_data() checks. */
+	cfg = repo_config_values(istate->repo);
+	return !cfg->check_stat || !cfg->use_nanosec ||
+		istate->timestamp.nsec <= sd->sd_mtime.nsec;
 }
 
 int is_racy_timestamp(const struct index_state *istate,
