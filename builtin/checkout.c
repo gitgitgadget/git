@@ -828,15 +828,24 @@ static int reset_tree(struct tree *tree, const struct checkout_opts *o,
 	}
 }
 
-static void setup_branch_path(struct branch_info *branch)
+static void setup_branch_path(struct branch_info *branch, int allow_ref_alias)
 {
 	struct strbuf buf = STRBUF_INIT;
+	char *alias = allow_ref_alias ?
+		lookup_ref_alias(the_repository, branch->name,
+				 strlen(branch->name)) : NULL;
+
+	if (alias) {
+		free(branch->name);
+		/* Transfer ownership of alias to branch->name */
+		branch->name = alias;
+	}
 
 	/*
 	 * If this is a ref, resolve it; otherwise, look up the OID for our
 	 * expression.  Failure here is okay.
 	 */
-	if (!repo_dwim_ref(the_repository, branch->name, strlen(branch->name),
+	if (!repo_dwim_ref_noalias(the_repository, branch->name, strlen(branch->name),
 			   &branch->oid, &branch->refname, 0))
 		repo_get_oid_committish(the_repository, branch->name, &branch->oid);
 
@@ -1034,7 +1043,7 @@ static void update_refs_for_switch(const struct checkout_opts *opts,
 		free(new_branch_info->name);
 		free(new_branch_info->refname);
 		new_branch_info->name = xstrdup(opts->new_branch);
-		setup_branch_path(new_branch_info);
+		setup_branch_path(new_branch_info, 0);
 	}
 
 	old_desc = old_branch_info->name;
@@ -1366,7 +1375,7 @@ static void setup_new_branch_info_and_source_tree(
 	/* treat '@' as a shortcut for 'HEAD' */
 	new_branch_info->name = !strcmp(arg, "@") ? xstrdup("HEAD") :
 						    xstrdup(arg);
-	setup_branch_path(new_branch_info);
+	setup_branch_path(new_branch_info, 1);
 
 	if (!check_refname_format(new_branch_info->path, 0) &&
 	    !refs_read_ref(get_main_ref_store(the_repository), new_branch_info->path, &branch_rev))

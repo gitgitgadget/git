@@ -82,6 +82,33 @@ test_expect_success 'setup' '
 	git worktree add worktree side
 '
 
+test_expect_success 'ref aliases are case-insensitive and non-recursive' '
+	test_config refalias.short side &&
+	test_config refalias.previous "@{-1}" &&
+	test_config refalias.main side &&
+	test_config refalias.go available &&
+	test_config refalias.alias-one alias-two &&
+	test_config refalias.alias-two main &&
+	test_config refalias.broken missing-target &&
+
+	git branch available main &&
+	test_cmp_rev side SHORT &&
+	test_cmp_rev side PREVIOUS &&
+	test_cmp_rev side main &&
+	test_cmp_rev side MAIN &&
+	test_cmp_rev abc short^ &&
+	test_cmp_rev abc "short@{1}" &&
+	test_cmp_rev def side &&
+	test_must_fail git rev-parse --verify alias-one &&
+	test_must_fail git rev-parse --verify broken &&
+
+	git switch GO &&
+	test "$(git symbolic-ref --short HEAD)" = available &&
+
+	git switch -c go &&
+	test "$(git symbolic-ref --short HEAD)" = go
+'
+
 test_rev_parse toplevel false false true '' .git "$ROOT/.git"
 
 test_rev_parse -C .git .git/ false true false '' . "$ROOT/.git"

@@ -25,6 +25,31 @@ test_expect_success 'switch branch' '
 	test_path_is_missing second.t
 '
 
+test_expect_success 'switch using a ref alias' '
+	test_when_finished git switch main &&
+	test_config refalias.first first-branch &&
+	git switch main &&
+	git switch FIRST &&
+	echo refs/heads/first-branch >expect &&
+	git symbolic-ref HEAD >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'switch -c does not resolve ref aliases' '
+	test_when_finished "
+		git switch main &&
+		test_might_fail git branch -D literal-alias" &&
+	test_config refalias.literal-alias first-branch &&
+	git switch main &&
+	git switch -c literal-alias &&
+	echo refs/heads/literal-alias >expect &&
+	git symbolic-ref HEAD >actual &&
+	test_cmp expect actual &&
+	git rev-parse refs/heads/main >expect &&
+	git rev-parse refs/heads/literal-alias >actual &&
+	test_cmp expect actual
+'
+
 test_expect_success 'switch and detach' '
 	test_when_finished git switch main &&
 	test_must_fail git switch main^{commit} &&
