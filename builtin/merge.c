@@ -51,6 +51,7 @@
 #include "commit-reach.h"
 #include "wt-status.h"
 #include "commit-graph.h"
+#include "trailer.h"
 
 #define DEFAULT_TWOHEAD (1<<0)
 #define DEFAULT_OCTOPUS (1<<1)
@@ -79,6 +80,7 @@ static int allow_trivial = 1, have_message, verify_signatures;
 static int check_trust_level = 1;
 static int overwrite_ignore = 1;
 static struct strbuf merge_msg = STRBUF_INIT;
+static struct strvec trailer_args = STRVEC_INIT;
 static struct strategy **use_strategies;
 static size_t use_strategies_nr, use_strategies_alloc;
 static struct strvec xopts = STRVEC_INIT;
@@ -334,6 +336,8 @@ static struct option builtin_merge_options[] = {
 	OPT_AUTOSTASH(&autostash),
 	OPT_BOOL(0, "overwrite-ignore", &overwrite_ignore, N_("update ignored files (default)")),
 	OPT_BOOL(0, "signoff", &signoff, N_("add a Signed-off-by trailer")),
+	OPT_STRVEC(0, "trailer", &trailer_args, N_("trailer"),
+		   N_("add custom trailer(s)")),
 	OPT_BOOL(0, "no-verify", &no_verify, N_("bypass pre-merge-commit and commit-msg hooks")),
 	OPT_END()
 };
@@ -898,6 +902,14 @@ static void read_merge_msg(struct strbuf *msg)
 		die_errno(_("Could not read from '%s'"), filename);
 }
 
+static void append_trailers(struct strbuf *msg)
+{
+	if (!trailer_args.nr)
+		return;
+	strbuf_complete_line(msg);
+	amend_strbuf_with_trailers(msg, &trailer_args);
+}
+
 static void write_merge_state(struct commit_list *);
 static void abort_commit(struct commit_list *remoteheads, const char *err_msg)
 {
@@ -963,6 +975,7 @@ static void prepare_to_commit(struct commit_list *remoteheads)
 	}
 	if (signoff)
 		append_signoff(&msg, ignored_log_message_bytes(msg.buf, msg.len), 0);
+	append_trailers(&msg);
 	write_merge_heads(remoteheads);
 	write_file_buf(git_path_merge_msg(the_repository), msg.buf, msg.len);
 	if (run_commit_hook(0 < option_edit, repo_get_index_file(the_repository),
@@ -1153,6 +1166,7 @@ static void write_merge_state(struct commit_list *remoteheads)
 {
 	write_merge_heads(remoteheads);
 	strbuf_addch(&merge_msg, '\n');
+	append_trailers(&merge_msg);
 	write_file_buf(git_path_merge_msg(the_repository), merge_msg.buf,
 		       merge_msg.len);
 }
@@ -1410,6 +1424,8 @@ int cmd_merge(int argc,
 		parse_branch_merge_options(branch_mergeoptions);
 	argc = parse_options(argc, argv, prefix, builtin_merge_options,
 			builtin_merge_usage, 0);
+	if (trailer_args.nr && validate_trailer_args(&trailer_args))
+		die(NULL);
 	if (shortlog_len < 0)
 		shortlog_len = (merge_log_config > 0) ? merge_log_config : 0;
 
