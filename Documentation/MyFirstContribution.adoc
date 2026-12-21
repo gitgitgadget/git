@@ -516,8 +516,8 @@ OPTIONS[[OPTIONS]]
 ------------------
 ...
 
-OUTPUT
-------
+EXAMPLES
+--------
 ...
 
 GIT
@@ -556,6 +556,10 @@ check that your help page looks right.
 You can also check that the documentation coverage is good (that is, the project
 sees that your command has been implemented as well as documented) by running
 `make check-docs` from the top-level.
+
+NOTE: `make check-docs` also checks that the command is listed in
+`command-list.txt`, so it will report `no link: git-psuh` until you
+add `git-psuh` to `command-list.txt` in the next section.
 
 Go ahead and commit your new documentation change.
 
