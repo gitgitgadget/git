@@ -1341,6 +1341,18 @@ static struct blame_origin *find_origin(struct repository *r,
 			return blame_origin_incref (porigin);
 		}
 
+	/* Skip setting up a diff if the Bloom filter says the path is untouched. */
+	if (!is_null_oid(&origin->commit->object.oid) &&
+	    origin->commit->parents &&
+	    oideq(&parent->object.oid,
+		  &origin->commit->parents->item->object.oid) &&
+	    !maybe_changed_path(r, origin, bd)) {
+		porigin = get_origin(parent, origin->path);
+		oidcpy(&porigin->blob_oid, &origin->blob_oid);
+		porigin->mode = origin->mode;
+		return porigin;
+	}
+
 	/* See if the origin->path is different between parent
 	 * and origin first.  Most of the time they are the
 	 * same and diff-tree is fairly efficient about this.
@@ -1359,18 +1371,10 @@ static struct blame_origin *find_origin(struct repository *r,
 
 	if (is_null_oid(&origin->commit->object.oid))
 		do_diff_cache(get_commit_tree_oid(parent), &diff_opts);
-	else {
-		int compute_diff = 1;
-		if (origin->commit->parents &&
-		    oideq(&parent->object.oid,
-			  &origin->commit->parents->item->object.oid))
-			compute_diff = maybe_changed_path(r, origin, bd);
-
-		if (compute_diff)
-			diff_tree_oid(get_commit_tree_oid(parent),
-				      get_commit_tree_oid(origin->commit),
-				      "", &diff_opts);
-	}
+	else
+		diff_tree_oid(get_commit_tree_oid(parent),
+			      get_commit_tree_oid(origin->commit),
+			      "", &diff_opts);
 	diffcore_std(&diff_opts);
 
 	if (!diff_queued_diff.nr) {
