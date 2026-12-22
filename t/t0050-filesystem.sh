@@ -137,4 +137,19 @@ test_expect_success CASE_INSENSITIVE_FS 'checkout with no pathspec and a case in
 	)
 '
 
+test_expect_success 'exclusive checkout creation leaves existing files alone' '
+	echo original >expect &&
+	test-tool path-utils create-checkout-file new-leaf &&
+	cat expect >new-leaf &&
+	test_expect_code 1 test-tool path-utils create-checkout-file new-leaf &&
+	test_cmp expect new-leaf
+'
+
+test_expect_success SYMLINKS 'exclusive checkout creation rejects a dangling symlink' '
+	ln -s missing-target dangling-leaf &&
+	test_expect_code 1 test-tool path-utils create-checkout-file dangling-leaf &&
+	test -L dangling-leaf &&
+	test_path_is_missing missing-target
+'
+
 test_done

@@ -832,6 +832,50 @@ static int is_local_named_pipe_path(const char *filename)
 		filename[9]);
 }
 
+/*
+ * A worktree file is always writable. Unlike _wopen(), CREATE_NEW with
+ * OPEN_REPARSE_POINT can reject an existing link without a separate
+ * attributes query. Leave special paths and errors to mingw_open().
+ */
+int mingw_create_checkout_file(const char *path, unsigned int mode)
+{
+	SECURITY_ATTRIBUTES sa = {
+		.nLength = sizeof(sa),
+		.bInheritHandle = TRUE,
+	};
+	wchar_t name[MAX_PATH];
+	HANDLE h;
+	int fd;
+
+	if (!is_valid_win32_path(path, 0) || needs_hiding(path) ||
+	    is_local_named_pipe_path(path) || !strcmp(path, "/dev/null") ||
+	    xutftowcs_path(name, path) < 0)
+		goto fallback;
+
+	h = CreateFileW(name, GENERIC_WRITE | DELETE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+			&sa, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+	if (h == INVALID_HANDLE_VALUE)
+		goto fallback;
+
+	fd = _open_osfhandle((intptr_t)h, O_WRONLY | O_BINARY);
+	if (fd < 0) {
+		/* Undo only our own create, before giving up the handle. */
+		FILE_DISPOSITION_INFO disposition = { TRUE };
+		int saved_errno = errno;
+
+		if (!SetFileInformationByHandle(h, FileDispositionInfo,
+						&disposition, sizeof(disposition)))
+			warning("could not remove incomplete file '%s' (error %lu)",
+				path, GetLastError());
+		CloseHandle(h);
+		errno = saved_errno;
+	}
+	return fd;
+
+fallback:
+	return mingw_open(path, O_WRONLY | O_CREAT | O_EXCL, (mode & 0100) ? 0777 : 0666);
+}
+
 int mingw_open (const char *filename, int oflags, ...)
 {
 	typedef int (*open_fn_t)(wchar_t const *wfilename, int oflags, ...);

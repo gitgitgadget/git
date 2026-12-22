@@ -212,6 +212,8 @@ int mingw_rmdir(const char *path);
 
 int mingw_open (const char *filename, int oflags, ...);
 #define open mingw_open
+int mingw_create_checkout_file(const char *path, unsigned int mode);
+#define create_checkout_file mingw_create_checkout_file
 #undef OPEN_RETURNS_EINTR
 
 int mingw_fgetc(FILE *stream);

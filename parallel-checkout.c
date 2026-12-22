@@ -335,7 +335,6 @@ static int close_and_clear(int *fd)
 void write_pc_item(struct parallel_checkout_item *pc_item,
 		   struct checkout *state)
 {
-	unsigned int mode = (pc_item->ce->ce_mode & 0100) ? 0777 : 0666;
 	int fd = -1, fstat_done = 0;
 	struct strbuf path = STRBUF_INIT;
 	const char *dir_sep;
@@ -358,7 +357,7 @@ void write_pc_item(struct parallel_checkout_item *pc_item,
 		goto out;
 	}
 
-	fd = open(path.buf, O_WRONLY | O_CREAT | O_EXCL, mode);
+	fd = create_checkout_file(path.buf, pc_item->ce->ce_mode);
 
 	if (fd < 0) {
 		if (errno == EEXIST || errno == EISDIR) {
