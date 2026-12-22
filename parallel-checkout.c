@@ -13,6 +13,7 @@
 #include "read-cache-ll.h"
 #include "run-command.h"
 #include "sigchain.h"
+#include "strmap.h"
 #include "odb/streaming.h"
 #include "symlinks.h"
 #include "thread-utils.h"
@@ -29,6 +30,7 @@ struct parallel_checkout {
 	size_t nr, alloc;
 	struct progress *progress;
 	unsigned int *progress_cnt;
+	struct strset new_dirs; /* Directories created by this checkout. */
 };
 
 static struct parallel_checkout parallel_checkout;
@@ -72,6 +74,7 @@ void init_parallel_checkout(void)
 		BUG("parallel checkout already initialized");
 
 	parallel_checkout.status = PC_ACCEPTING_ENTRIES;
+	strset_init(&parallel_checkout.new_dirs);
 }
 
 static void finish_parallel_checkout(void)
@@ -80,6 +83,7 @@ static void finish_parallel_checkout(void)
 		BUG("cannot finish parallel checkout: not initialized yet");
 
 	free(parallel_checkout.items);
+	strset_clear(&parallel_checkout.new_dirs);
 	memset(&parallel_checkout, 0, sizeof(parallel_checkout));
 }
 
@@ -177,6 +181,30 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 size_t pc_queue_size(void)
 {
 	return parallel_checkout.nr;
+}
+
+void parallel_checkout_add_new_dir(const char *path, size_t len)
+{
+	struct strbuf dir = STRBUF_INIT;
+
+	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES)
+		return;
+	strbuf_add(&dir, path, len);
+	strset_add(&parallel_checkout.new_dirs, dir.buf);
+	strbuf_release(&dir);
+}
+
+int parallel_checkout_is_new_dir(const char *path, size_t len)
+{
+	struct strbuf dir = STRBUF_INIT;
+	int ret;
+
+	if (parallel_checkout.status != PC_ACCEPTING_ENTRIES)
+		return 0;
+	strbuf_add(&dir, path, len);
+	ret = strset_contains(&parallel_checkout.new_dirs, dir.buf);
+	strbuf_release(&dir);
+	return ret;
 }
 
 static void advance_progress_meter(void)
