@@ -434,7 +434,7 @@ test_expect_success 'deleted vs modified submodule' '
 	git checkout -b test$test_count branch1 &&
 	git submodule update -N &&
 	mv submod submod-movedaside &&
-	git rm --cached submod &&
+	git update-index --force-remove submod &&
 	git commit -m "Submodule deleted from branch" &&
 	git checkout -b test$test_count.a test$test_count &&
 	test_must_fail git merge main &&
@@ -507,7 +507,7 @@ test_expect_success 'file vs modified submodule' '
 	git checkout -b test$test_count branch1 &&
 	git submodule update -N &&
 	mv submod submod-movedaside &&
-	git rm --cached submod &&
+	git update-index --force-remove submod &&
 	echo not a submodule >submod &&
 	git add submod &&
 	git commit -m "Submodule path becomes file" &&
@@ -555,7 +555,7 @@ test_expect_success 'file vs modified submodule' '
 	yes "" | git mergetool both &&
 	yes "d" | git mergetool file11 file12 &&
 	mv submod submod.orig &&
-	git rm --cached submod &&
+	git update-index --force-remove submod &&
 	yes "c" | git mergetool submod~test19 &&
 	git mv submod~test19 submod &&
 	test -d submod.orig &&
@@ -656,7 +656,7 @@ test_expect_success 'directory vs modified submodule' '
 	test_when_finished "git reset --hard" &&
 	git checkout -b test$test_count branch1 &&
 	mv submod submod-movedaside &&
-	git rm --cached submod &&
+	git update-index --force-remove submod &&
 	mkdir submod &&
 	echo not a submodule >submod/file16 &&
 	git add submod/file16 &&

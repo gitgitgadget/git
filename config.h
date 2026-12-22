@@ -423,6 +423,16 @@ int repo_config_rename_section(struct repository *, const char *, const char *);
 int repo_config_rename_section_in_file(struct repository *, const char *, const char *, const char *);
 int repo_config_copy_section(struct repository *, const char *, const char *);
 int repo_config_copy_section_in_file(struct repository *, const char *, const char *, const char *);
+
+/**
+ * Remove every occurrence of the section `old_name` from the config held
+ * in the `buf`/`len` memory buffer and write the result to `out`, leaving
+ * the rest of the contents untouched. Returns the number of sections
+ * removed, or a negative value on error.
+ */
+int git_config_remove_section_in_mem(const char *old_name,
+				     const char *buf, size_t len,
+				     struct strbuf *out);
 int git_config_system(void);
 int config_error_nonbool(const char *);
 #if defined(__GNUC__)

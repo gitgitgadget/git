@@ -159,7 +159,10 @@ still uses a `.git` directory, `git rm` moves the submodules
 git directory into the superprojects git directory to protect
 the submodule's history. If it exists the `submodule.<name>` section
 in the linkgit:gitmodules[5] file will also be removed and that file
-will be staged (unless `--cached` or `-n` are used).
+will be staged (unless `-n` is used).  With `--cached`, the section is
+removed from the `.gitmodules` file staged in the index, leaving the
+working tree file untouched; without it, the section is removed from
+the working tree file and the result is staged.
 
 A submodule is considered up to date when the `HEAD` is the same as
 recorded in the index, no tracked files are modified and no untracked

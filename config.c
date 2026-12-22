@@ -3624,6 +3624,67 @@ int repo_config_copy_section(struct repository *r, const char *old_name, const c
 }
 
 /*
+ * Remove every occurrence of the section `old_name` from the config
+ * held in the `buf`/`len` memory buffer and write the result to `out`.
+ * The input is left untouched, and is not modified otherwise: lines
+ * outside of the removed sections are copied verbatim, including
+ * comments and formatting.
+ *
+ * `old_name` follows the same rules as the name arguments of
+ * repo_config_rename_section() and friends.
+ *
+ * Returns the number of sections that were removed, or a negative
+ * value on error.
+ */
+int git_config_remove_section_in_mem(const char *old_name,
+				     const char *buf, size_t len,
+				     struct strbuf *out)
+{
+	const char *pos = buf, *end = buf + len;
+	struct strbuf line = STRBUF_INIT;
+	int ret = 0;
+	int remove = 0;
+
+	if (!section_name_is_ok(old_name))
+		return error(_("invalid section name: %s"), old_name);
+
+	while (pos < end) {
+		const char *nl = memchr(pos, '\n', end - pos);
+		size_t content_len = nl ? (size_t)(nl - pos) : (size_t)(end - pos);
+		size_t line_len = content_len + (nl ? 1 : 0);
+
+		strbuf_reset(&line);
+		strbuf_add(&line, pos, content_len);
+
+		if (line.len) {
+			size_t i = 0;
+			while (i < line.len && isspace((unsigned char)line.buf[i]))
+				i++;
+			if (line.buf[i] == '[') {
+				if (section_name_match(line.buf + i, old_name)) {
+					remove = 1;
+					ret++;
+					pos += line_len;
+					continue;
+				}
+				remove = 0;
+			}
+		}
+
+		if (!remove) {
+			strbuf_add(out, line.buf, line.len);
+			if (nl)
+				strbuf_addch(out, '\n');
+		}
+
+		pos += line_len;
+	}
+
+	strbuf_release(&line);
+	return ret;
+}
+
+/*
  * Call this to report error for your variable that should not
  * get a boolean value (i.e. "[my] var" means "true").
  */
