@@ -359,6 +359,8 @@ static struct stored_bitmap *store_bitmap(struct bitmap_index *index,
 	 */
 	if (ret == 0) {
 		error(_("duplicate entry in bitmap index: '%s'"), oid_to_hex(oid));
+		ewah_pool_free(root);
+		free(stored);
 		return NULL;
 	}
 
