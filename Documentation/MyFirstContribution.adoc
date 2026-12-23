@@ -630,7 +630,7 @@ align and delineate them:
 
 ----
 git-prune-packed                        plumbingmanipulators
-git-psuh                                mainporcelain		info
+git-psuh                                mainporcelain           info
 git-pull                                mainporcelain           remote
 git-push                                mainporcelain           remote
 ----
