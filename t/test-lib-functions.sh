@@ -1207,21 +1207,34 @@ test_must_fail () {
 	elif test_match_signal 13 $exit_code && list_contains "$_test_ok" sigpipe
 	then
 		return 0
-	elif test $exit_code -gt 129 && test $exit_code -le 192
+	elif test_exit_code_abnormal_ test_must_fail $exit_code "$@"
 	then
-		echo >&4 "test_must_fail: died by signal $(($exit_code - 128)): $*"
-		return 1
-	elif test $exit_code -eq 127
-	then
-		echo >&4 "test_must_fail: command not found: $*"
-		return 1
-	elif test $exit_code -eq 126
-	then
-		echo >&4 "test_must_fail: valgrind error: $*"
 		return 1
 	fi
 	return 0
 } 7>&2 2>&4
+
+# Usage: test_exit_code_abnormal_ <helper> <code> <command>...
+#
+# Return success if <code> is not a failure a test can expect: the
+# command was killed by a signal, was not found, or valgrind found an
+# error.  If so, also explain why on stderr, as "<helper>: <reason>".
+test_exit_code_abnormal_ () {
+	local helper="$1" code="$2"
+	shift 2
+	if test $code -gt 129 && test $code -le 192
+	then
+		echo >&4 "$helper: died by signal $(($code - 128)): $*"
+	elif test $code -eq 127
+	then
+		echo >&4 "$helper: command not found: $*"
+	elif test $code -eq 126
+	then
+		echo >&4 "$helper: valgrind error: $*"
+	else
+		return 1
+	fi
+}
 
 # Similar to test_must_fail, but tolerates success, too.  This is
 # meant to be used in contexts like:
