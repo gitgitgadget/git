@@ -362,6 +362,24 @@ A good commit message has the following format:
 		[list commit_committree $fd_wt $curHEAD $msg_p]
 }
 
+proc prepare_auto_maintenance {} {
+	global repo_config
+
+	# Mirror prepare_auto_maintenance() in run-command.c
+	if {[info exists repo_config(maintenance.auto)]} {
+		if {[is_config_false maintenance.auto]} {
+			return {}
+		}
+	} elseif {[info exists repo_config(gc.auto)]} {
+		if {[regexp {^([+-]?[0-9]+)[kKmMgG]?$} $repo_config(gc.auto) _ threshold]
+			&& $threshold <= 0} {
+			return {}
+		}
+	}
+
+	return [list $::_git maintenance run --auto --quiet]
+}
+
 proc commit_committree {fd_wt curHEAD msg_p} {
 	global HEAD PARENT MERGE_HEAD commit_type commit_author
 	global current_branch
@@ -475,6 +493,19 @@ A rescan will be automatically started now.
 	}
 	if {$rerere} {
 		catch {git rerere}
+	}
+
+	# -- Run auto maintenance (e.g. garbage collection).
+	#
+	#    gui.gcwarning=false used to suppress a dialog prompting the user to
+	#    do_gc, so we take it as a sign that the user does not want git-gui
+	#    cleaning their repository.
+	#
+	if {![is_config_false gui.gcwarning]} {
+		set maint [prepare_auto_maintenance]
+		if {$maint ne {}} {
+			catch {safe_exec_bg $maint}
+		}
 	}
 
 	# -- Run the post-commit hook.
