@@ -1942,7 +1942,9 @@ soft_increment:
 			} else if (!split_hunk(s, file_diff,
 					     hunk - file_diff->hunk)) {
 				color_fprintf_ln(stdout, s->cfg.header_color,
-						 _("Split into %d hunks."),
+						 Q_("Split into %d hunks.",
+						    "Split into %d hunks.",
+						    (unsigned long)splittable_into),
 						 (int)splittable_into);
 				rendered_hunk_index = -1;
 			}
