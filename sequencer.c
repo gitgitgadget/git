@@ -1916,12 +1916,13 @@ static const char first_commit_msg_str[] = N_("This is the 1st commit message:")
 static const char nth_commit_msg_fmt[] = N_("This is the commit message #%d:");
 static const char skip_first_commit_msg_str[] = N_("The 1st commit message will be skipped:");
 static const char skip_nth_commit_msg_fmt[] = N_("The commit message #%d will be skipped:");
-static const char combined_commit_msg_fmt[] = N_("This is a combination of %d commits.");
 
 void add_squash_combination_header(struct strbuf *buf, int n)
 {
 	strbuf_addf(buf, "%s ", comment_line_str);
-	strbuf_addf(buf, _(combined_commit_msg_fmt), n);
+	strbuf_addf(buf, Q_("This is a combination of %d commits.",
+			    "This is a combination of %d commits.",
+			    n), n);
 }
 
 void add_squash_message_header(struct strbuf *buf, int n, int skip)
