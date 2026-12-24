@@ -557,6 +557,12 @@ You can also check that the documentation coverage is good (that is, the project
 sees that your command has been implemented as well as documented) by running
 `make check-docs` from the top-level.
 
+NOTE: Open `command-list.txt` and add `git-psuh` alphabetically above
+`git-pull` with `mainporcelain` and `info` attributes so it appears in `git help git`
+and `git help -a` and clears the `no link: git-psuh` check. After doing so, open
+`Documentation/meson.build` and register `'git-psuh.adoc' : 1, in the manpages dictionary
+so `lint-docs-meson` passes.
+
 Go ahead and commit your new documentation change.
 
 [[add-usage]]
