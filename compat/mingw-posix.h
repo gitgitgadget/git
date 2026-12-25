@@ -374,6 +374,13 @@ struct mingw_stat {
 int mingw_lstat(const char *file_name, struct stat *buf);
 int mingw_stat(const char *file_name, struct stat *buf);
 int mingw_fstat(int fd, struct stat *buf);
+/*
+ * Stat a file that this process has just written, such that the result stays
+ * what lstat() sees after the file is closed. Returns -1 if that cannot be
+ * promised, and the caller has to lstat() the file after closing it.
+ */
+int mingw_fstat_written(int fd, struct stat *buf);
+#define fstat_written mingw_fstat_written
 #ifdef fstat
 #undef fstat
 #endif
