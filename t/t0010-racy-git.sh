@@ -16,7 +16,13 @@ do
 		echo xyzzy >infocom &&
 
 		git diff-files -p >out &&
-		test_file_not_empty out
+		test_file_not_empty out &&
+
+		# A subsecond gap between the file and index mtimes
+		# must not hide the edit with minimal stat checks.
+		git -c core.useNanosec=true -c core.checkStat=minimal \
+			diff-files -p >actual &&
+		test_cmp out actual
 	'
 	sleep 1
 
