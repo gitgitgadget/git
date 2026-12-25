@@ -98,6 +98,13 @@ test_expect_success 'move worktree to another dir' '
 	test_cmp expected2 actual2
 '
 
+test_expect_success 'lock and unlock moved worktree' '
+	git worktree lock destination &&
+	test_path_is_file .git/worktrees/source/locked &&
+	git worktree unlock destination &&
+	test_path_is_missing .git/worktrees/source/locked
+'
+
 test_expect_success 'move locked worktree (force)' '
 	test_when_finished "
 		git worktree unlock flump || :
@@ -159,29 +166,41 @@ test_expect_success 'remove main worktree' '
 '
 
 test_expect_success 'remove locked worktree' '
-	git worktree lock destination &&
-	test_when_finished "git worktree unlock destination" &&
-	test_must_fail git worktree remove destination
+	test_when_finished "rm -rf locked; git worktree prune" &&
+	git worktree add --detach locked &&
+	git worktree lock locked &&
+	test_when_finished "git worktree unlock locked" &&
+	test_must_fail git worktree remove locked &&
+	test_path_is_file locked/init.t
 '
 
 test_expect_success 'remove worktree with dirty tracked file' '
-	echo dirty >>destination/init.t &&
-	test_when_finished "git -C destination checkout init.t" &&
-	test_must_fail git worktree remove destination
+	test_when_finished "rm -rf dirty; git worktree prune" &&
+	git worktree add --detach dirty &&
+	echo dirty >>dirty/init.t &&
+	test_must_fail git worktree remove dirty &&
+	test_path_is_file dirty/init.t
 '
 
 test_expect_success 'remove worktree with untracked file' '
-	: >destination/untracked &&
-	test_must_fail git worktree remove destination
+	test_when_finished "rm -rf untracked; git worktree prune" &&
+	git worktree add --detach untracked &&
+	>untracked/file &&
+	test_must_fail git worktree remove untracked &&
+	test_path_is_file untracked/file
 '
 
 test_expect_success 'remove worktree with untracked file and status.showUntrackedFiles=no' '
+	test_when_finished "rm -rf untracked-hidden; git worktree prune" &&
+	git worktree add --detach untracked-hidden &&
+	>untracked-hidden/file &&
 	test_config status.showUntrackedFiles no &&
-	test_must_fail git worktree remove destination &&
-	test_path_is_file destination/untracked
+	test_must_fail git worktree remove untracked-hidden &&
+	test_path_is_file untracked-hidden/file
 '
 
 test_expect_success 'force remove worktree with untracked file' '
+	>destination/untracked &&
 	git worktree remove --force destination &&
 	test_path_is_missing destination
 '
