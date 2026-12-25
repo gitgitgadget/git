@@ -13,6 +13,7 @@ git merge [-n] [--stat] [--compact-summary] [--no-commit] [--squash] [--[no-]edi
 	[--no-verify] [-s <strategy>] [-X <strategy-option>] [-S[<keyid>]]
 	[--[no-]allow-unrelated-histories]
 	[--[no-]rerere-autoupdate] [-m <msg>] [-F <file>]
+	[--trailer <token>[(=|:)<value>]]...
 	[--into-name <branch>] [<commit>...]
 git merge (--continue | --abort | --quit)
 

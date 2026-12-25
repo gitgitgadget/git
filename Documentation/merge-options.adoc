@@ -104,6 +104,20 @@ actual commits being merged.
 
 include::signoff-option.adoc[]
 
+ifdef::git-merge[]
+`--trailer <token>[(=|:)<value>]`::
+	Specify a (_<token>_, _<value>_) pair that should be applied as a
+	trailer to the merge commit message (in case one is created).
+	For example, `git merge --trailer "Reviewed-by:C O Mitter \
+	<committer@example.com>"` will add the `Reviewed-by` trailer
+	to the merge commit message.
++
+This option can be given multiple times. The `trailer.*` configuration
+variables (linkgit:git-interpret-trailers[1]) can be used to define if
+a duplicated trailer is omitted, where in the run of trailers
+each trailer would appear, and other details.
+endif::git-merge[]
+
 `--stat`::
 `-n`::
 `--no-stat`::
