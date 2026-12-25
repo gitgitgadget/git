@@ -14,8 +14,10 @@
 #include "dir.h"
 #include "gettext.h"
 #include "hash.h"
+#include "tree.h"
 #include "tree-walk.h"
 #include "object-name.h"
+#include "odb.h"
 #include "parse-options.h"
 #include "read-cache.h"
 
@@ -97,15 +99,92 @@ static void submodules_absorb_gitdir_if_needed(void)
 	}
 }
 
+/*
+ * Looks up paths in HEAD. Paths must be asked for in index order, which is
+ * also the order of tree entries, so we only ever move forward in a tree.
+ * "level" holds the open trees from the root down to "prefix".
+ */
+struct head_level {
+	struct tree_desc desc;
+	void *buf;
+	size_t prefix_len;
+};
+
+struct head_walk {
+	struct head_level *level;
+	size_t nr, alloc;
+	struct strbuf prefix;
+};
+
+static int head_walk_push(struct head_walk *w, const struct object_id *oid)
+{
+	struct head_level *l;
+	size_t size;
+	void *buf = odb_read_object_peeled(the_repository->objects, oid,
+					   OBJ_TREE, &size, NULL);
+
+	if (!buf)
+		return -1;
+
+	ALLOC_GROW(w->level, w->nr + 1, w->alloc);
+	l = &w->level[w->nr++];
+	l->buf = buf;
+	init_tree_desc(&l->desc, oid, buf, size);
+	l->prefix_len = w->prefix.len;
+	return 0;
+}
+
+static void head_walk_pop(struct head_walk *w)
+{
+	free(w->level[--w->nr].buf);
+	if (w->nr)
+		strbuf_setlen(&w->prefix, w->level[w->nr - 1].prefix_len);
+}
+
+static int head_walk_find(struct head_walk *w, const char *name,
+			  struct object_id *oid, unsigned short *mode)
+{
+	while (w->nr > 1 && !starts_with(name, w->prefix.buf))
+		head_walk_pop(w);
+	if (!w->nr)
+		return -1;
+
+	for (;;) {
+		struct head_level *l = &w->level[w->nr - 1];
+		const char *base = name + l->prefix_len;
+		const char *slash = strchrnul(base, '/');
+		unsigned int want = *slash ? S_IFDIR : S_IFREG;
+		int cmp = -1;
+
+		/* A directory sorts as if its name ended with a slash. */
+		while (l->desc.size) {
+			const struct name_entry *e = &l->desc.entry;
+
+			cmp = base_name_compare(e->path, tree_entry_len(e),
+						e->mode, base, slash - base,
+						want);
+			if (cmp >= 0)
+				break;
+			update_tree_entry(&l->desc);
+		}
+		if (!l->desc.size || cmp)
+			return -1;
+
+		oidcpy(oid, &l->desc.entry.oid);
+		*mode = l->desc.entry.mode;
+		if (!*slash)
+			return 0;
+		strbuf_add(&w->prefix, base, slash - base + 1);
+		if (head_walk_push(w, oid)) {
+			strbuf_setlen(&w->prefix, l->prefix_len);
+			return -1;
+		}
+	}
+}
+
 static int check_local_mod(struct object_id *head, int index_only)
 {
-	/*
-	 * Items in list are already sorted in the cache order,
-	 * so we could do this a lot more efficiently by using
-	 * tree_desc based traversal if we wanted to, but I am
-	 * lazy, and who cares if removal of files is a tad
-	 * slower than the theoretical maximum speed?
-	 */
+	struct head_walk walk = { .prefix = STRBUF_INIT };
 	int i, no_head;
 	int errs = 0;
 	struct string_list files_staged = STRING_LIST_INIT_NODUP;
@@ -113,6 +192,8 @@ static int check_local_mod(struct object_id *head, int index_only)
 	struct string_list files_local = STRING_LIST_INIT_NODUP;
 
 	no_head = is_null_oid(head);
+	if (!no_head)
+		head_walk_push(&walk, head);
 	for (i = 0; i < list.nr; i++) {
 		struct stat st;
 		int pos;
@@ -188,7 +269,7 @@ static int check_local_mod(struct object_id *head, int index_only)
 		 * way as changed from the HEAD.
 		 */
 		if (no_head
-		     || get_tree_entry(the_repository, head, name, &oid, &mode)
+		     || head_walk_find(&walk, name, &oid, &mode)
 		     || ce->ce_mode != create_ce_mode(mode)
 		     || !oideq(&ce->oid, &oid))
 			staged_changes = 1;
@@ -212,6 +293,11 @@ static int check_local_mod(struct object_id *head, int index_only)
 				string_list_append(&files_local, name);
 		}
 	}
+	while (walk.nr)
+		head_walk_pop(&walk);
+	free(walk.level);
+	strbuf_release(&walk.prefix);
+
 	print_error_files(&files_staged,
 			  Q_("the following file has staged content different "
 			     "from both the\nfile and the HEAD:",

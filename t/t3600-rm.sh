@@ -900,4 +900,22 @@ test_expect_success 'rm empty string should fail' '
 	test_must_fail git rm -rf ""
 '
 
+test_expect_success 'rm --cached works when a tree in HEAD is missing' '
+	test_when_finished "rm -rf missing-tree" &&
+	git init missing-tree &&
+	(
+		cd missing-tree &&
+		mkdir dir &&
+		echo one >dir/one &&
+		echo two >two &&
+		git add . &&
+		git commit -m initial &&
+		tree=$(git rev-parse HEAD:dir) &&
+		rm .git/objects/$(test_oid_to_path $tree) &&
+		git rm -r --cached . &&
+		git ls-files >actual &&
+		test_must_be_empty actual
+	)
+'
+
 test_done
