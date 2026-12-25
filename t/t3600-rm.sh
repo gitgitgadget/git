@@ -185,6 +185,67 @@ test_expect_success 'remove intent-to-add file without --force' '
 	git rm --cached intent-to-add
 '
 
+test_expect_success 'rm --staged keeps the file on disk and removes it from the index' '
+	echo content >staged-only &&
+	git add staged-only &&
+	git commit -m "add staged-only" &&
+	git rm --staged staged-only &&
+	test_path_is_file staged-only &&
+	test_must_fail git ls-files --error-unmatch staged-only
+'
+
+test_expect_success 'rm --worktree deletes the file and keeps it in the index' '
+	echo content >worktree-only &&
+	git add worktree-only &&
+	git commit -m "add worktree-only" &&
+	git rm --worktree worktree-only &&
+	test_path_is_missing worktree-only &&
+	git ls-files --error-unmatch worktree-only
+'
+
+test_expect_success 'rm --worktree allows changes staged in the index' '
+	echo content >worktree-staged &&
+	git add worktree-staged &&
+	git rm --worktree worktree-staged &&
+	test_path_is_missing worktree-staged &&
+	git ls-files --error-unmatch worktree-staged
+'
+
+test_expect_success 'rm --worktree refuses to drop local modifications' '
+	cat >expect <<-\EOF &&
+	error: the following file has local modifications:
+	    worktree-local
+	(use -f to force removal)
+	EOF
+	echo content >worktree-local &&
+	git add worktree-local &&
+	echo changed >worktree-local &&
+	test_must_fail git rm --worktree worktree-local 2>actual &&
+	test_cmp expect actual &&
+	test_path_is_file worktree-local &&
+	git rm -f --worktree worktree-local &&
+	test_path_is_missing worktree-local &&
+	git ls-files --error-unmatch worktree-local
+'
+
+test_expect_success 'rm --staged --worktree removes the file from both' '
+	echo content >staged-and-worktree &&
+	git add staged-and-worktree &&
+	git commit -m "add staged-and-worktree" &&
+	git rm --staged --worktree staged-and-worktree &&
+	test_path_is_missing staged-and-worktree &&
+	test_must_fail git ls-files --error-unmatch staged-and-worktree
+'
+
+test_expect_success 'rm --no-staged --no-worktree fails' '
+	echo content >neither &&
+	git add neither &&
+	git commit -m "add neither" &&
+	test_must_fail git rm --no-staged --no-worktree neither &&
+	test_path_is_file neither &&
+	git ls-files --error-unmatch neither
+'
+
 test_expect_success 'Recursive test setup' '
 	mkdir -p frotz &&
 	echo qfwfq >frotz/nitfol &&
@@ -390,6 +451,18 @@ test_expect_success 'rm --cached leaves work tree of populated submodules and .g
 	test_path_is_file submod/.git &&
 	git status -s -uno >actual &&
 	test_cmp expect.cached actual &&
+	git config -f .gitmodules submodule.sub.url &&
+	git config -f .gitmodules submodule.sub.path
+'
+
+test_expect_success 'rm --worktree on a submodule fails and leaves it alone' '
+	git reset --hard &&
+	git submodule update &&
+	test_must_fail git rm --worktree submod 2>err &&
+	test_grep "cannot remove submodule .submod. with .--worktree. alone" err &&
+	test_path_is_dir submod &&
+	test_path_is_file submod/.git &&
+	git diff-index --exit-code HEAD &&
 	git config -f .gitmodules submodule.sub.url &&
 	git config -f .gitmodules submodule.sub.path
 '
@@ -837,7 +910,7 @@ test_expect_success 'rm file with local modification' '
 	cat >expect <<-\EOF &&
 	error: the following file has local modifications:
 	    foo.txt
-	(use --cached to keep the file, or -f to force removal)
+	(use --staged to keep the file, or -f to force removal)
 	EOF
 	git commit -m "testing rm 3" &&
 	echo content3 >foo.txt &&
@@ -859,7 +932,7 @@ test_expect_success 'rm file with changes in the index' '
 	cat >expect <<-\EOF &&
 	error: the following file has changes staged in the index:
 	    foo.txt
-	(use --cached to keep the file, or -f to force removal)
+	(use --staged to keep the file, or -f to force removal)
 	EOF
 	git reset --hard &&
 	echo content5 >foo.txt &&
@@ -885,7 +958,7 @@ test_expect_success 'rm files with two different errors' '
 	(use -f to force removal)
 	error: the following file has changes staged in the index:
 	    bar1.txt
-	(use --cached to keep the file, or -f to force removal)
+	(use --staged to keep the file, or -f to force removal)
 	EOF
 	echo content >foo1.txt &&
 	git add foo1.txt &&
