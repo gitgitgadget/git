@@ -1488,9 +1488,17 @@ static int look_ahead(struct grep_opt *opt,
 		; /* find the beginning of the line */
 	last_bol = sp;
 
-	for (sp = bol; sp < last_bol; sp++) {
-		if (*sp == '\n')
-			lno++;
+	/*
+	 * Without line numbers or context, we only need lno to
+	 * advance past the last hit. grep_source_1() increments it
+	 * once per line it processes.
+	 */
+	if (opt->linenum || opt->pre_context || opt->post_context ||
+	    opt->funcname || opt->funcbody) {
+		for (sp = bol; sp < last_bol; sp++) {
+			if (*sp == '\n')
+				lno++;
+		}
 	}
 	*left_p -= last_bol - bol;
 	*bol_p = last_bol;
