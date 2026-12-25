@@ -3,6 +3,7 @@
 
 #include "test-tool.h"
 #include "abspath.h"
+#include "entry.h"
 #include "environment.h"
 #include "path.h"
 #include "read-cache-ll.h"
@@ -508,6 +509,14 @@ int cmd__path_utils(int argc, const char **argv)
 			printf("%s\n", list.items[i].string);
 
 		return !!res;
+	}
+
+	if (argc == 3 && !strcmp(argv[1], "create-checkout-file")) {
+		int fd = create_checkout_file(argv[2], 0100644);
+
+		if (fd < 0)
+			return errno == EEXIST ? 1 : 2;
+		return close(fd) ? 2 : 0;
 	}
 
 	if (argc > 1 && !strcmp(argv[1], "protect_ntfs_hfs"))

@@ -21,6 +21,13 @@ struct checkout {
 };
 #define CHECKOUT_INIT { .base_dir = "" }
 
+#ifndef create_checkout_file
+static inline int create_checkout_file(const char *path, unsigned int mode)
+{
+	return open(path, O_WRONLY | O_CREAT | O_EXCL, (mode & 0100) ? 0777 : 0666);
+}
+#endif
+
 #define TEMPORARY_FILENAME_LENGTH 25
 /*
  * Write the contents from ce out to the working tree.

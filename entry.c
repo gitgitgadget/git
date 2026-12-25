@@ -83,12 +83,6 @@ static void remove_subtree(struct strbuf *path)
 		die_errno("cannot rmdir '%s'", path->buf);
 }
 
-static int create_file(const char *path, unsigned int mode)
-{
-	mode = (mode & 0100) ? 0777 : 0666;
-	return open(path, O_WRONLY | O_CREAT | O_EXCL, mode);
-}
-
 void *read_blob_entry(const struct cache_entry *ce, size_t *size)
 {
 	enum object_type type;
@@ -111,7 +105,7 @@ static int open_output_fd(char *path, const struct cache_entry *ce, int to_tempf
 			  symlink ? ".merge_link_XXXXXX" : ".merge_file_XXXXXX");
 		return mkstemp(path);
 	} else {
-		return create_file(path, !symlink ? ce->ce_mode : 0666);
+		return create_checkout_file(path, !symlink ? ce->ce_mode : 0666);
 	}
 }
 
