@@ -49,10 +49,13 @@ static void create_directories(const char *path, int path_len,
 		 */
 		if (mkdir(buf, 0777)) {
 			if (errno == EEXIST && state->force &&
-			    !unlink_or_warn(buf) && !mkdir(buf, 0777))
+			    !unlink_or_warn(buf) && !mkdir(buf, 0777)) {
+				parallel_checkout_add_new_dir(buf, len);
 				continue;
+			}
 			die_errno("cannot create directory at '%s'", buf);
 		}
+		parallel_checkout_add_new_dir(buf, len);
 	}
 	free(buf);
 }
@@ -439,6 +442,22 @@ static int check_path(const char *path, int len, struct stat *st, int skiplen)
 	return lstat(path, st);
 }
 
+/*
+ * Is the path in a directory that this checkout created, and that is still a
+ * directory? Then nothing but other entries of this checkout can be there.
+ */
+static int in_new_dir(const char *path, int len, const struct checkout *state)
+{
+	const char *slash = path + len;
+
+	while (path < slash && *slash != '/')
+		slash--;
+	if (slash - path <= state->base_dir_len)
+		return 0;
+	return parallel_checkout_is_new_dir(path, slash - path) &&
+	       has_dirs_only_path(path, slash - path, state->base_dir_len);
+}
+
 static void mark_colliding_entries(const struct checkout *state,
 				   struct cache_entry *ce, struct stat *st)
 {
@@ -509,6 +528,22 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	strbuf_reset(&path);
 	strbuf_add(&path, state->base_dir, state->base_dir_len);
 	strbuf_add(&path, ce->name, ce_namelen(ce));
+
+	/*
+	 * A file going into a directory that this checkout created can only
+	 * collide with another entry of this checkout. Queue it without the
+	 * lstat(): the worker opens it with O_EXCL, and a collision brings it
+	 * back here, after the queue is written, to take the path below.
+	 */
+	if (S_ISREG(ce->ce_mode) && !state->not_new &&
+	    in_new_dir(path.buf, path.len, state)) {
+		if (!ca) {
+			convert_attrs(state->istate, &ca_buf, ce->name);
+			ca = &ca_buf;
+		}
+		if (!enqueue_checkout(ce, ca, nr_checkouts))
+			return 0;
+	}
 
 	if (!check_path(path.buf, path.len, &st, state->base_dir_len)) {
 		const struct submodule *sub;

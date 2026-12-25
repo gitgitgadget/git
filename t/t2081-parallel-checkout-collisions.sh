@@ -101,6 +101,38 @@ test_expect_success SYMLINKS,CASE_INSENSITIVE_FS 'do not follow symlinks collidi
 	test_path_is_missing e/x
 '
 
+test_expect_success CASE_INSENSITIVE_FS 'worker detects collision in a directory created by the checkout' '
+	test_config filter.logger.smudge "\"$TEST_ROOT/logger_script\" %f" &&
+	empty_oid=$(git hash-object -w --stdin </dev/null) &&
+	lower_oid=$(echo lower | git hash-object -w --stdin) &&
+
+	# "d/A" has a filter, so it is written right away, into the directory
+	# "d" that this checkout creates. "d/a" is queued without looking for
+	# a file at its path first, so it is the worker that must see that
+	# "d/A" is in the way.
+	#
+	attr_oid=$(echo "d/A filter=logger" | git hash-object -w --stdin) &&
+
+	cat >objs <<-EOF &&
+	100644 $attr_oid	.gitattributes
+	100644 $empty_oid	d/A
+	100644 $lower_oid	d/a
+	EOF
+	git rm -rf . &&
+	git update-index --index-info <objs &&
+
+	rm -rf d trace filter.log &&
+	GIT_TRACE2_EVENT="$(pwd)/trace" git -c core.ignoreCase=false \
+		-c checkout.workers=2 -c checkout.thresholdForParallelism=0 \
+		checkout . &&
+
+	echo d/A >expected.log &&
+	test_cmp expected.log filter.log &&
+	test_grep "category.:.pcheckout.,.key.:.collision/basename.,.value.:.d/a.}" trace &&
+	echo lower >expect &&
+	test_cmp expect d/a
+'
+
 # The two following tests check that parallel checkout correctly reports
 # colliding entries on clone. The sequential code detects a collision by
 # calling lstat() before trying to open(O_CREAT) a file. (Note that this only

@@ -36,6 +36,16 @@ int enqueue_checkout(struct cache_entry *ce, struct conv_attrs *ca,
 size_t pc_queue_size(void);
 
 /*
+ * While parallel checkout is accepting entries, remember that this checkout
+ * created the directory 'path' (of 'len' bytes), and ask whether it did.
+ * Only the files of this checkout can be in such a directory, and a worker
+ * that finds one of them in its way reports a collision, so the entries
+ * going there can be queued without checking for an existing file first.
+ */
+void parallel_checkout_add_new_dir(const char *path, size_t len);
+int parallel_checkout_is_new_dir(const char *path, size_t len);
+
+/*
  * Write all the queued entries, returning 0 on success. If the number of
  * entries is smaller than the specified threshold, the operation is performed
  * sequentially.
