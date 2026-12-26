@@ -186,6 +186,35 @@ int get_tree_entry(struct repository *repo, const struct object_id *tree_oid,
 		   unsigned short *mode);
 
 /**
+ * A small set of recently read trees, for callers that look up many paths in
+ * the same few trees. Initialize it with zeros, and free the trees it holds
+ * with recent_trees_release().
+ */
+#define RECENT_TREES_NR 16
+struct recent_trees {
+	struct recent_tree {
+		/* The name the tree was looked up by; may be a commit or tag. */
+		struct object_id oid;
+		struct object_id tree_oid;
+		void *buf;
+		size_t size;
+		uintmax_t last_used;
+	} tree[RECENT_TREES_NR];
+	uintmax_t clock;
+};
+
+void recent_trees_release(struct recent_trees *recent);
+
+/**
+ * Like get_tree_entry(), but take trees from "recent" when they are there, and
+ * remember the ones that had to be read. "recent" may be NULL.
+ */
+int get_tree_entry_recent(struct repository *repo, struct recent_trees *recent,
+			  const struct object_id *tree_oid,
+			  const char *name, struct object_id *oid,
+			  unsigned short *mode);
+
+/**
  * Generate the full pathname of a tree entry based from the root of the
  * traversal. For example, if the traversal has recursed into another
  * tree named "bar" the pathname of an entry "baz" in the "bar"

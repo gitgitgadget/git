@@ -656,6 +656,61 @@ test_expect_success 'object reference via commit text search' '
 	test_cmp expect actual
 '
 
+test_expect_success '--batch-check with paths in many trees' '
+	git init many-trees &&
+	(
+		cd many-trees &&
+		for i in $(test_seq 40)
+		do
+			mkdir -p d$i/sub &&
+			echo $i >d$i/file &&
+			echo sub $i >d$i/sub/file || exit 1
+		done &&
+		git add . &&
+		git commit -m one &&
+		echo changed >d1/sub/file &&
+		git commit -a -m two &&
+		for i in $(test_seq 40) 1 2 1
+		do
+			printf "%s\n" HEAD:d$i/file HEAD^:d$i/sub/file \
+				HEAD:d$i/sub/file HEAD:d$i/sub HEAD^{tree}:d$i \
+				HEAD: || exit 1
+		done >in &&
+		git rev-parse $(cat in) >expect &&
+		git cat-file --batch-check="%(objectname)" <in >actual &&
+		test_cmp expect actual
+	)
+'
+
+test_expect_success '--batch-check goes on after a tree that is missing' '
+	git init missing-tree &&
+	(
+		cd missing-tree &&
+		mkdir gone kept &&
+		echo gone >gone/file &&
+		echo kept >kept/file &&
+		git add . &&
+		git commit -m one &&
+		kept=$(git rev-parse HEAD:kept/file) &&
+		tree=$(git rev-parse HEAD:gone) &&
+		rm .git/objects/$(test_oid_to_path $tree) &&
+		cat >in <<-\EOF &&
+		HEAD:kept/file
+		HEAD:gone/file
+		HEAD:gone/file
+		HEAD:kept/file
+		EOF
+		cat >expect <<-EOF &&
+		$kept
+		HEAD:gone/file missing
+		HEAD:gone/file missing
+		$kept
+		EOF
+		git cat-file --batch-check="%(objectname)" <in >actual &&
+		test_cmp expect actual
+	)
+'
+
 test_expect_success 'setup blobs which are likely to delta' '
 	test-tool genrandom foo 10k >foo &&
 	{ cat foo && echo plus; } >foo-plus &&

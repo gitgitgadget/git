@@ -5,6 +5,7 @@
 #include "strbuf.h"
 
 struct object_id;
+struct recent_trees;
 struct repository;
 
 struct object_context {
@@ -73,6 +74,15 @@ enum get_oid_result get_oid_with_context(struct repository *repo, const char *st
 					 unsigned flags, struct object_id *oid,
 					 struct object_context *oc);
 
+/*
+ * Like get_oid_with_context(), but resolve "<tree-ish>:<path>" with the help
+ * of get_tree_entry_recent(). Not used with GET_OID_FOLLOW_SYMLINKS.
+ */
+enum get_oid_result get_oid_with_recent_trees(struct repository *repo,
+					      const char *str, unsigned flags,
+					      struct recent_trees *recent,
+					      struct object_id *oid,
+					      struct object_context *oc);
 
 typedef int each_abbrev_fn(const struct object_id *oid, void *);
 int repo_for_each_abbrev(struct repository *r, const char *prefix,

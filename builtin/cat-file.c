@@ -32,6 +32,7 @@
 #include "remote.h"
 #include "transport.h"
 #include "fetch-object-info.h"
+#include "tree-walk.h"
 
 /*
  * Maximum length for a remote URL. While no universal standard exists,
@@ -64,6 +65,8 @@ struct batch_options {
 	char input_delim;
 	char output_delim;
 	const char *format;
+	/* Input often names many paths in the same trees. */
+	struct recent_trees recent_trees;
 };
 
 static const char *force_path;
@@ -630,8 +633,9 @@ static void batch_one_object(const char *obj_name,
 		(opt->follow_symlinks ? GET_OID_FOLLOW_SYMLINKS : 0);
 	enum get_oid_result result;
 
-	result = get_oid_with_context(the_repository, obj_name,
-				      flags, &data->oid, &ctx);
+	result = get_oid_with_recent_trees(the_repository, obj_name, flags,
+					   &opt->recent_trees, &data->oid,
+					   &ctx);
 	if (result != FOUND) {
 		switch (result) {
 		case MISSING_OBJECT:
@@ -1135,6 +1139,7 @@ static int batch_objects(struct batch_options *opt)
 	}
 
  cleanup:
+	recent_trees_release(&opt->recent_trees);
 	strbuf_release(&input);
 	strbuf_release(&output);
 	string_list_clear(&data.remote_allowed_atoms, 0);
