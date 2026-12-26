@@ -826,6 +826,58 @@ error:
 	return -1;
 }
 
+static void remove_duplicate_gitdirs(struct repository *repo,
+				     const char *path_,
+				     const char *backlink_to_keep,
+				     worktree_repair_fn fn, void *cb_data)
+{
+	struct worktree **worktrees = get_worktrees_internal(repo, 1);
+	struct worktree **wt = worktrees + 1; /* +1 skips main worktree */
+	char *path = real_pathdup(path_, 0);
+	struct strbuf wt_path = STRBUF_INIT;
+	struct string_list duplicates = STRING_LIST_INIT_DUP;
+	bool found_keep = false;
+
+	for (; *wt; wt++) {
+		if (!strbuf_realpath(&wt_path, (*wt)->path, 0))
+			continue;
+
+		if (!fspathcmp(path, wt_path.buf)) {
+			char *git_dir;
+			struct strbuf backlink = STRBUF_INIT;
+
+			git_dir = get_worktree_git_dir(*wt);
+			strbuf_realpath_forgiving(&backlink, git_dir, 0);
+			if (!fspathcmp(backlink_to_keep, backlink.buf))
+				found_keep = true;
+			else
+				string_list_append(&duplicates, backlink.buf);
+
+			strbuf_release(&backlink);
+			free(git_dir);
+		}
+	}
+
+	if (found_keep) {
+		struct string_list_item *item;
+		const char *repair = _("duplicate entry");
+		struct strbuf gitdir = STRBUF_INIT;
+
+		for_each_string_list_item(item, &duplicates) {
+			strbuf_reset(&gitdir);
+			strbuf_addf(&gitdir, "%s/gitdir", item->string);
+			fn(0, gitdir.buf, repair, cb_data);
+			unlink_or_warn(gitdir.buf);
+		}
+		strbuf_release(&gitdir);
+	}
+
+	string_list_clear(&duplicates, 0);
+	free_worktrees(worktrees);
+	free(path);
+	strbuf_release(&wt_path);
+}
+
 /*
  * Repair <repo>/worktrees/<id>/gitdir if missing, corrupt, or not pointing at
  * the worktree's path.
@@ -924,6 +976,8 @@ void repair_worktree_at_path(struct repository *repo,
 		fn(0, gitdir.buf, repair, cb_data);
 		write_worktree_linking_files(repo, dotgit.buf,
 					     gitdir.buf, use_relative_paths);
+		remove_duplicate_gitdirs(repo, path, backlink.buf,
+					 fn, cb_data);
 	}
 done:
 	free(dotgit_contents);

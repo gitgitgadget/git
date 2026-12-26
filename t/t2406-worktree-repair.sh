@@ -89,6 +89,24 @@ test_expect_success 'repair .git file from bare.git' '
 	test_cmp expect actual
 '
 
+test_expect_success 'repair does not leave duplicate gitdir entry' '
+	test_when_finished "rm -rf wt1 wt2 && git worktree prune" &&
+	git worktree add --detach wt1 &&
+	git worktree add --detach wt2 &&
+	rm -rf wt1 &&
+	mv wt2 wt1 &&
+	git worktree repair wt1 2>err &&
+	test_grep "gitdir incorrect" err &&
+	echo "$(pwd -P)/wt1/.git" >expect &&
+	test_cmp expect .git/worktrees/wt2/gitdir &&
+	echo "gitdir: $(pwd -P)/.git/worktrees/wt2" >expect &&
+	test_cmp expect wt1/.git &&
+	test_path_is_dir .git/worktrees/wt1 &&
+	test_path_is_missing .git/worktrees/wt1/gitdir &&
+	git worktree prune &&
+	test_path_is_dir .git/worktrees/wt2
+'
+
 test_expect_success 'invalid worktree path' '
 	test_must_fail git worktree repair /notvalid >out 2>err &&
 	test_must_be_empty out &&
