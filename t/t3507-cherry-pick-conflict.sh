@@ -569,6 +569,13 @@ test_expect_success 'cherry-pick preserves sparse-checkout' '
 	test_grep ! "Changes not staged for commit:" actual
 '
 
+test_expect_success 'cherry-pick rejects unknown strategy option' '
+	pristine_detach initial &&
+	test_must_fail git cherry-pick -Xbogus picked 2>err &&
+	test_grep "unknown strategy option: -Xbogus" err &&
+	test_path_is_missing .git/CHERRY_PICK_HEAD
+'
+
 test_expect_success 'cherry-pick --continue remembers --keep-redundant-commits' '
 	test_when_finished "git cherry-pick --abort || :" &&
 	pristine_detach initial &&
