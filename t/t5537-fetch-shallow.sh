@@ -283,6 +283,48 @@ test_expect_success 'fetch --deepen does not truncate' '
 	test_cmp expect actual
 '
 
+test_expect_success 'setup shallow clone with an unrelated branch' '
+	test_create_repo filter-origin &&
+	test_commit --no-tag -C filter-origin main-1 &&
+	test_commit --no-tag -C filter-origin main-2 &&
+	git -C filter-origin checkout --orphan other &&
+	test_commit --no-tag -C filter-origin other-1 &&
+	test_commit --no-tag -C filter-origin other-2 &&
+	git clone --no-local --depth=1 --no-single-branch \
+		filter-origin filter-shallow &&
+	test_line_count = 2 filter-shallow/.git/shallow &&
+	git -C filter-shallow branch main origin/main &&
+	git -C filter-shallow config uploadpack.allowFilter true &&
+	git -C filter-shallow config uploadpack.allowAnySHA1InWant true
+'
+
+for version in 0 2
+do
+	test_expect_success "filtered fetch from shallow repo does not lazily fetch (v$version)" '
+		test_when_finished "rm -rf filter-client trace" &&
+		git init filter-client &&
+		git -C filter-client remote add origin \
+			"file://$(pwd)/filter-shallow" &&
+		GIT_TRACE2_EVENT="$(pwd)/trace" \
+			git -C filter-client -c protocol.version=$version \
+			fetch --update-shallow --filter=blob:none origin main &&
+		test_subcommand_flex ! git -c fetch.negotiationAlgorithm=noop fetch <trace &&
+		git -C filter-shallow rev-parse main >expect &&
+		test_cmp expect filter-client/.git/shallow
+	'
+
+	test_expect_success "filtered clone from shallow repo does not lazily fetch (v$version)" '
+		test_when_finished "rm -rf filter-client trace" &&
+		GIT_TRACE2_EVENT="$(pwd)/trace" \
+			git -c protocol.version=$version clone --bare \
+			--single-branch --branch=main --filter=blob:none \
+			"file://$(pwd)/filter-shallow" filter-client &&
+		test_subcommand_flex ! git -c fetch.negotiationAlgorithm=noop fetch <trace &&
+		git -C filter-shallow rev-parse main >expect &&
+		test_cmp expect filter-client/shallow
+	'
+done
+
 . "$TEST_DIRECTORY"/lib-httpd.sh
 start_httpd
 
