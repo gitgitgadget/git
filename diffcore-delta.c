@@ -111,11 +111,6 @@ static int spanhash_cmp(const void *a_, const void *b_)
 	const struct spanhash *a = a_;
 	const struct spanhash *b = b_;
 
-	/* A count of zero compares at the end.. */
-	if (!a->cnt)
-		return !b->cnt ? 0 : 1;
-	if (!b->cnt)
-		return -1;
 	return a->hashval < b->hashval ? -1 :
 		a->hashval > b->hashval ? 1 : 0;
 }
@@ -129,6 +124,7 @@ static struct spanhash_top *hash_chars(struct repository *r,
 	unsigned char *buf = one->data;
 	unsigned int sz = one->size;
 	int is_text = !diff_filespec_is_binary(r, one);
+	size_t total, nr = 0;
 
 	i = INITIAL_HASH_SIZE;
 	hash = xmalloc(st_add(sizeof(*hash),
@@ -162,7 +158,15 @@ static struct spanhash_top *hash_chars(struct repository *r,
 		hashval = (accum1 + accum2 * 0x61) % HASHBASE;
 		hash = add_spanhash(hash, hashval, n);
 	}
-	QSORT(hash->data, (size_t)1ul << hash->alloc_log2, spanhash_cmp);
+
+	total = (size_t)1 << hash->alloc_log2;
+	for (size_t j = 0; j < total; j++) {
+		if (hash->data[j].cnt)
+			hash->data[nr++] = hash->data[j];
+	}
+	/* INITIAL_FREE() leaves room for the zero-count sentinel. */
+	hash->data[nr].cnt = 0;
+	QSORT(hash->data, nr, spanhash_cmp);
 	return hash;
 }
 
