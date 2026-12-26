@@ -565,9 +565,9 @@ struct dir_state {
 	struct object_id oid;
 };
 
-static int find_tree_entry(struct repository *r, struct tree_desc *t,
-			   const char *name, struct object_id *result,
-			   unsigned short *mode)
+static int find_tree_entry(struct repository *r, struct recent_trees *recent,
+			   struct tree_desc *t, const char *name,
+			   struct object_id *result, unsigned short *mode)
 {
 	size_t namelen = strlen(name);
 	while (t->size) {
@@ -598,29 +598,81 @@ static int find_tree_entry(struct repository *r, struct tree_desc *t,
 			oidcpy(result, &oid);
 			return 0;
 		}
-		return get_tree_entry(r, &oid, name + entrylen, result, mode);
+		return get_tree_entry_recent(r, recent, &oid, name + entrylen,
+					     result, mode);
 	}
 	return -1;
 }
 
-int get_tree_entry(struct repository *r,
-		   const struct object_id *tree_oid,
-		   const char *name,
-		   struct object_id *oid,
-		   unsigned short *mode)
+void recent_trees_release(struct recent_trees *recent)
+{
+	for (size_t i = 0; i < ARRAY_SIZE(recent->tree); i++)
+		free(recent->tree[i].buf);
+	memset(recent, 0, sizeof(*recent));
+}
+
+/*
+ * Return the tree from "recent", reading it in place of the least recently
+ * used one if needed. Return NULL if it cannot be read.
+ */
+static struct recent_tree *recent_trees_get(struct repository *r,
+					    struct recent_trees *recent,
+					    const struct object_id *oid)
+{
+	struct recent_tree *t = &recent->tree[0];
+
+	for (size_t i = 0; i < ARRAY_SIZE(recent->tree); i++) {
+		struct recent_tree *cur = &recent->tree[i];
+
+		if (cur->buf && oideq(&cur->oid, oid)) {
+			cur->last_used = ++recent->clock;
+			return cur;
+		}
+		if (cur->last_used < t->last_used)
+			t = cur;
+	}
+
+	free(t->buf);
+	t->last_used = 0;
+	t->buf = odb_read_object_peeled(r->objects, oid, OBJ_TREE,
+					&t->size, &t->tree_oid);
+	if (!t->buf)
+		return NULL;
+	oidcpy(&t->oid, oid);
+	t->last_used = ++recent->clock;
+	return t;
+}
+
+int get_tree_entry_recent(struct repository *r,
+			  struct recent_trees *recent,
+			  const struct object_id *tree_oid,
+			  const char *name,
+			  struct object_id *oid,
+			  unsigned short *mode)
 {
 	int retval;
-	void *tree;
+	void *tree, *to_free = NULL;
 	size_t size;
 	struct object_id root;
 
-	tree = odb_read_object_peeled(r->objects, tree_oid, OBJ_TREE, &size, &root);
-	if (!tree)
-		return -1;
+	if (recent) {
+		struct recent_tree *t = recent_trees_get(r, recent, tree_oid);
+
+		if (!t)
+			return -1;
+		tree = t->buf;
+		size = t->size;
+		oidcpy(&root, &t->tree_oid);
+	} else {
+		tree = to_free = odb_read_object_peeled(r->objects, tree_oid,
+							OBJ_TREE, &size, &root);
+		if (!tree)
+			return -1;
+	}
 
 	if (name[0] == '\0') {
 		oidcpy(oid, &root);
-		free(tree);
+		free(to_free);
 		return 0;
 	}
 
@@ -629,10 +681,19 @@ int get_tree_entry(struct repository *r,
 	} else {
 		struct tree_desc t;
 		init_tree_desc(&t, tree_oid, tree, size);
-		retval = find_tree_entry(r, &t, name, oid, mode);
+		retval = find_tree_entry(r, recent, &t, name, oid, mode);
 	}
-	free(tree);
+	free(to_free);
 	return retval;
+}
+
+int get_tree_entry(struct repository *r,
+		   const struct object_id *tree_oid,
+		   const char *name,
+		   struct object_id *oid,
+		   unsigned short *mode)
+{
+	return get_tree_entry_recent(r, NULL, tree_oid, name, oid, mode);
 }
 
 /*
@@ -752,7 +813,7 @@ enum get_oid_result get_tree_entry_follow_symlinks(struct repository *r,
 		}
 
 		/* Look up the first (or only) path component in the tree. */
-		find_result = find_tree_entry(r, &t, namebuf.buf,
+		find_result = find_tree_entry(r, NULL, &t, namebuf.buf,
 					      &current_tree_oid, mode);
 		if (find_result) {
 			goto done;

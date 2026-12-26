@@ -1730,6 +1730,7 @@ static enum get_oid_result get_oid_with_context_1(struct repository *repo,
 				  const char *name,
 				  unsigned flags,
 				  const char *prefix,
+				  struct recent_trees *recent,
 				  struct object_id *oid,
 				  struct object_context *oc)
 {
@@ -1849,8 +1850,9 @@ static enum get_oid_result get_oid_with_context_1(struct repository *repo,
 					filename, oid, &oc->symlink_path,
 					&oc->mode);
 			} else {
-				ret = get_tree_entry(repo, &tree_oid, filename, oid,
-						     &oc->mode);
+				ret = get_tree_entry_recent(repo, recent,
+							    &tree_oid, filename,
+							    oid, &oc->mode);
 				if (ret && only_to_die) {
 					diagnose_invalid_oid_path(repo, prefix,
 								   filename,
@@ -1885,8 +1887,20 @@ void maybe_die_on_misspelt_object_name(struct repository *r,
 	struct object_context oc;
 	struct object_id oid;
 	get_oid_with_context_1(r, name, GET_OID_ONLY_TO_DIE | GET_OID_QUIETLY,
-			       prefix, &oid, &oc);
+			       prefix, NULL, &oid, &oc);
 	object_context_release(&oc);
+}
+
+enum get_oid_result get_oid_with_recent_trees(struct repository *repo,
+					      const char *str,
+					      unsigned flags,
+					      struct recent_trees *recent,
+					      struct object_id *oid,
+					      struct object_context *oc)
+{
+	if (flags & GET_OID_FOLLOW_SYMLINKS && flags & GET_OID_ONLY_TO_DIE)
+		BUG("incompatible flags for get_oid_with_context");
+	return get_oid_with_context_1(repo, str, flags, NULL, recent, oid, oc);
 }
 
 enum get_oid_result get_oid_with_context(struct repository *repo,
@@ -1895,7 +1909,5 @@ enum get_oid_result get_oid_with_context(struct repository *repo,
 					 struct object_id *oid,
 					 struct object_context *oc)
 {
-	if (flags & GET_OID_FOLLOW_SYMLINKS && flags & GET_OID_ONLY_TO_DIE)
-		BUG("incompatible flags for get_oid_with_context");
-	return get_oid_with_context_1(repo, str, flags, NULL, oid, oc);
+	return get_oid_with_recent_trees(repo, str, flags, NULL, oid, oc);
 }
