@@ -102,7 +102,9 @@ static int do_as_client__send_stop(void)
 		if (elapsed_ms >= max_wait_ms) {
 			trace2_region_leave("fsm_client",
 					    "polling-for-daemon-exit", NULL);
-			return error(_("daemon did not stop within %d seconds"),
+			return error(Q_("daemon did not stop within %d second",
+					"daemon did not stop within %d seconds",
+					max_wait_ms / 1000),
 				     max_wait_ms / 1000);
 		}
 		sleep_millisec(50);

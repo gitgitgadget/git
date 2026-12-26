@@ -834,8 +834,9 @@ static void parse_cmd_remote_object_info(struct batch_options *opt,
 		die(_("remote-object-info: failed to parse command line: %s"),
 		    split_cmdline_strerror(count));
 	if (count - 1 > MAX_ALLOWED_OBJ_LIMIT)
-		die(_("remote-object-info supports at most %d objects"),
-		    MAX_ALLOWED_OBJ_LIMIT);
+		die(Q_("remote-object-info supports at most %d object",
+		       "remote-object-info supports at most %d objects",
+		       MAX_ALLOWED_OBJ_LIMIT), MAX_ALLOWED_OBJ_LIMIT);
 
 	if (data->info.sizep)
 		results.wants_size = 1;
