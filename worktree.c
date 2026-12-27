@@ -675,6 +675,11 @@ static int get_worktree_id(struct strbuf *worktree_id,
 		return 1;
 
 	strbuf_add(worktree_id, id, id_end - id);
+	if (is_dot_or_dotdot(worktree_id->buf)) {
+		strbuf_reset(worktree_id);
+		return 1;
+	}
+
 	return 0;
 }
 

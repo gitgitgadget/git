@@ -184,6 +184,31 @@ test_expect_success 'skip updating unrelated .git file and keep subsequent repai
 	test_cmp .git/worktrees/wt2/gitdir expect
 '
 
+test_expect_success 'do not infer gitdir by . and .. in .git file' '
+	test_when_finished "rm -rf wt && git worktree prune" &&
+	git worktree add --detach wt &&
+
+	rm -f .git/worktrees/gitdir &&
+	echo "gitdir: $(pwd -P)/.git/worktrees/." >wt/.git &&
+	cat .git/worktrees/wt/gitdir >expect &&
+	git worktree repair wt 2>err &&
+	test_path_is_missing .git/worktrees/gitdir &&
+	test_cmp expect .git/worktrees/wt/gitdir &&
+	echo "gitdir: $(pwd -P)/.git/worktrees/wt" >expect &&
+	test_cmp expect wt/.git &&
+	test_grep "\.git file incorrect" err &&
+
+	rm -f .git/gitdir &&
+	echo "gitdir: $(pwd -P)/.git/worktrees/.." >wt/.git &&
+	cat .git/worktrees/wt/gitdir >expect &&
+	git worktree repair wt 2>err &&
+	test_path_is_missing .git/gitdir &&
+	test_cmp expect .git/worktrees/wt/gitdir &&
+	echo "gitdir: $(pwd -P)/.git/worktrees/wt" >expect &&
+	test_cmp expect wt/.git &&
+	test_grep "\.git file incorrect" err
+'
+
 test_expect_success 'invalid worktree path' '
 	test_must_fail git worktree repair /notvalid >out 2>err &&
 	test_must_be_empty out &&
