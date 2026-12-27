@@ -676,7 +676,7 @@ int send_pack(struct repository *r,
 		}
 	}
 
-	if (use_push_options) {
+	if (use_push_options && cmds_sent) {
 		struct string_list_item *item;
 
 		packet_buf_flush(&req_buf);

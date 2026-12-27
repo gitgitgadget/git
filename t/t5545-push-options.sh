@@ -230,6 +230,22 @@ test_expect_success 'push options keep quoted characters intact (direct)' '
 	test_cmp expect upstream/.git/hooks/pre-receive.push_options
 '
 
+# Use options that do not fit in a pipe buffer, so that sending them to a
+# receive-pack that has already exited reliably fails with SIGPIPE.
+test_expect_success 'push options are not sent without ref updates' '
+	mk_repo_pair &&
+	git -C upstream config receive.advertisePushOptions true &&
+	test_commit -C workbench one &&
+	git -C workbench push up main &&
+	big=$(test-tool genzeros 60000 | tr "\000" "a") &&
+	for i in 1 2 3 4
+	do
+		printf "[push]\n\tpushOption = %s\n" "$big" || return 1
+	done >>workbench/.git/config &&
+	git -C workbench push --dry-run up main:new &&
+	git -C workbench push up main
+'
+
 . "$TEST_DIRECTORY"/lib-httpd.sh
 start_httpd
 
