@@ -637,17 +637,52 @@ int other_head_refs(struct repository *repo,
 	return ret;
 }
 
-static const char *get_worktree_id(const char *dotgit_contents)
+static int get_worktree_id(struct strbuf *worktree_id,
+			   const char *dotgit_contents)
 {
-	const char *slash = find_last_dir_sep(dotgit_contents);
-	if (!slash)
-		return "";
-	return slash + 1;
+	const char *id_end;
+	const char *id;
+	const char *prefix_end;
+	const char *prefix = "worktrees";
+	int prefixlen = strlen(prefix);
+
+	id_end = dotgit_contents + strlen(dotgit_contents);
+
+	/* skip trailing separators */
+	while (dotgit_contents < id_end && is_dir_sep(*(id_end - 1)))
+		id_end--;
+	if (id_end == dotgit_contents)
+		return 1;
+
+	id = id_end;
+
+	/* find the last separator */
+	while (dotgit_contents < id && !is_dir_sep(*(id - 1)))
+		id--;
+	if (id == dotgit_contents || id == id_end)
+		return 1;
+
+	prefix_end = id - 1;
+
+	/* skip repeated separators */
+	while (dotgit_contents < prefix_end && is_dir_sep(*(prefix_end - 1)))
+		prefix_end--;
+
+	/* check for "/worktrees" */
+	if (prefix_end - dotgit_contents < prefixlen + 1 ||
+	    strncmp(prefix_end - prefixlen, prefix, prefixlen) ||
+	    !is_dir_sep(*(prefix_end - prefixlen - 1)))
+		return 1;
+
+	strbuf_add(worktree_id, id, id_end - id);
+	return 0;
 }
 
 /*
- * Repair worktree's /path/to/worktree/.git file if missing, corrupt, or not
- * pointing at <repo>/worktrees/<id>.
+ * Repair worktree's /path/to/worktree/.git file if missing or corrupt.
+ * If the .git file is valid but does not identify this worktree, leave
+ * it untouched to avoid accidentally modifying an unrelated worktree
+ * that happens to occupy this path.
  */
 static void repair_gitfile(struct worktree *wt,
 			   worktree_repair_fn fn, void *cb_data,
@@ -658,6 +693,7 @@ static void repair_gitfile(struct worktree *wt,
 	struct strbuf repo = STRBUF_INIT;
 	struct strbuf backlink = STRBUF_INIT;
 	struct strbuf contents = STRBUF_INIT;
+	struct strbuf worktree_id = STRBUF_INIT;
 	const char *dotgit_contents = NULL;
 	const char *repair = NULL;
 	char *path = NULL;
@@ -692,8 +728,11 @@ static void repair_gitfile(struct worktree *wt,
 	if (err == READ_GITFILE_ERR_NOT_A_FILE ||
 		err == READ_GITFILE_ERR_IS_A_DIR)
 		fn(1, wt->path, _(".git is not a file"), cb_data);
-	else if (err || !is_git_directory(backlink.buf))
+	else if (err)
 		repair = _(".git file broken");
+	else if (get_worktree_id(&worktree_id, dotgit_contents) ||
+		 strcmp(worktree_id.buf, wt->id))
+		fn(1, wt->path, _("unrelated .git file"), cb_data);
 	else if (fspathcmp(backlink.buf, repo.buf))
 		repair = _(".git file incorrect");
 	else if (use_relative_paths == is_absolute_path(dotgit_contents))
@@ -712,6 +751,7 @@ done:
 	strbuf_release(&gitdir);
 	strbuf_release(&backlink);
 	strbuf_release(&contents);
+	strbuf_release(&worktree_id);
 }
 
 static void repair_noop(int iserr UNUSED,
@@ -797,30 +837,30 @@ static int is_main_worktree_path(struct repository *repo, const char *path)
 }
 
 /*
- * If both the main worktree and linked worktree have been moved, then the
- * gitfile /path/to/worktree/.git won't point into the repository, thus we
- * won't know which <repo>/worktrees/<id>/gitdir to repair. However, we may
- * be able to infer the gitdir by manually reading /path/to/worktree/.git,
- * extracting the <id>, and checking if <repo>/worktrees/<id> exists.
+ * Try to infer the backlink by extracting the worktree ID from
+ * the .git file and checking whether the corresponding worktree's
+ * Git directory exists in this repository.
  *
  * Returns -1 on failure and strbuf.len on success.
  */
-static ssize_t infer_backlink(struct repository *repo,
-			      const char *dotgit_contents,
-			      struct strbuf *inferred)
+static ssize_t infer_backlink_by_id(struct repository *repo,
+				    const char *dotgit_contents,
+				    struct strbuf *inferred)
 {
-	const char *id;
+	struct strbuf worktree_id = STRBUF_INIT;
 
-	id = get_worktree_id(dotgit_contents);
-	if (!*id)
+	if (get_worktree_id(&worktree_id, dotgit_contents))
 		goto error;
-	repo_common_path_replace(repo, inferred, "worktrees/%s", id);
-	if (!is_directory(inferred->buf))
+	repo_common_path_replace(repo, inferred,
+				 "worktrees/%s", worktree_id.buf);
+	if (!is_git_directory(inferred->buf))
 		goto error;
 
+	strbuf_release(&worktree_id);
 	return inferred->len;
 error:
 	strbuf_reset(inferred); /* clear invalid path */
+	strbuf_release(&worktree_id);
 	return -1;
 }
 
@@ -877,8 +917,48 @@ static void remove_duplicate_gitdirs(struct repository *repo,
 }
 
 /*
- * Repair <repo>/worktrees/<id>/gitdir if missing, corrupt, or not pointing at
- * the worktree's path.
+ * Try to infer the backlink by worktree path
+ *
+ * Returns -1 on failure and strbuf.len on success.
+ */
+static ssize_t infer_backlink_by_path(struct repository *repo,
+				      const char *path,
+				      struct strbuf *inferred)
+{
+	struct worktree **worktrees, *wt;
+	char *gitdir;
+
+	worktrees = get_worktrees(repo);
+	wt = find_worktree_by_path(worktrees, path);
+	if (!wt) {
+		free_worktrees(worktrees);
+		return -1;
+	}
+
+	gitdir = get_worktree_git_dir(wt);
+	strbuf_addstr(inferred, gitdir);
+	free(gitdir);
+	free_worktrees(worktrees);
+	return inferred->len;
+}
+
+static ssize_t infer_backlink(struct repository *repo,
+			      const char *dotgit_contents,
+			      const char *path,
+			      struct strbuf *inferred)
+{
+	ssize_t ret;
+
+	ret = infer_backlink_by_id(repo, dotgit_contents, inferred);
+	if (ret != -1)
+		return ret;
+
+	return infer_backlink_by_path(repo, path, inferred);
+}
+
+/*
+ * Repair worktree's .git file and <repo>/worktrees/<id>/gitdir
+ * if either does not correctly identify the other.
  */
 void repair_worktree_at_path(struct repository *repo,
 			     const char *path,
@@ -893,6 +973,7 @@ void repair_worktree_at_path(struct repository *repo,
 	struct strbuf contents = STRBUF_INIT;
 	const char *dotgit_contents = NULL;
 	const char *repair = NULL;
+	const char *repair_path;
 	int err;
 
 	if (!fn)
@@ -915,6 +996,12 @@ void repair_worktree_at_path(struct repository *repo,
 		   cb_data);
 		goto done;
 	} else if (err) {
+		if (infer_backlink_by_path(repo, path, &backlink) > 0) {
+			strbuf_realpath_forgiving(&backlink, backlink.buf, 0);
+			repair = _(".git file broken");
+			repair_path = dotgit.buf;
+			goto inferred;
+		}
 		fn(1, dotgit.buf,
 		   _("unable to locate repository; .git file broken"),
 		   cb_data);
@@ -922,7 +1009,7 @@ void repair_worktree_at_path(struct repository *repo,
 	}
 
 	dotgit_contents = contents.buf;
-	infer_backlink(repo, dotgit_contents, &inferred_backlink);
+	infer_backlink(repo, dotgit_contents, path, &inferred_backlink);
 	strbuf_realpath_forgiving(&inferred_backlink, inferred_backlink.buf, 0);
 
 	if (is_absolute_path(dotgit_contents)) {
@@ -942,41 +1029,41 @@ void repair_worktree_at_path(struct repository *repo,
 	}
 
 	/*
-	 * If we got this far, either the worktree's .git file pointed at a
-	 * valid repository (i.e. is_git_directory() returned true) or
-	 * the .git file did not point at a repository but we were able to
-	 * infer a suitable new value for the .git file by locating a
-	 * .git/worktrees/<id> in *this* repository corresponding to the <id>
-	 * recorded in the worktree's .git file.
-	 *
-	 * Even if the worktree's .git file pointed at a valid repository,
-	 * it doesn't always mean that the backlink is correct. For example,
-	 * the user might have *copied* the main and linked worktrees to a
-	 * new location as a unit rather than *moving* them (the copied
-	 * worktree's .git file actually points at the .git/worktrees/<id>
-	 * in the *original* repository, not in the "copy" repository).
-	 * Therefore, we prioritize inferred_backlink over backlink.
+	 * Even if the worktree's .git file points to a valid repository,
+	 * the backlink may still be wrong. For example, when the main
+	 * and linked worktrees are copied together, the copied worktree's
+	 * .git file still points to the original repository. Therefore,
+	 * prefer inferred_backlink over backlink.
 	 */
-	if (inferred_backlink.len && fspathcmp(backlink.buf, inferred_backlink.buf))
+	if (inferred_backlink.len &&
+	    fspathcmp(backlink.buf, inferred_backlink.buf)) {
+		repair = _(".git file incorrect");
+		repair_path = dotgit.buf;
 		strbuf_swap(&backlink, &inferred_backlink);
+	}
 
+inferred:
 	strbuf_addf(&gitdir, "%s/gitdir", backlink.buf);
-	if (strbuf_read_file(&olddotgit, gitdir.buf, 0) < 0)
+	if (strbuf_read_file(&olddotgit, gitdir.buf, 0) < 0) {
 		repair = _("gitdir unreadable");
-	else if (use_relative_paths == is_absolute_path(olddotgit.buf))
+		repair_path = gitdir.buf;
+	} else if (use_relative_paths == is_absolute_path(olddotgit.buf)) {
 		repair = _("gitdir absolute/relative path mismatch");
-	else {
+		repair_path = gitdir.buf;
+	} else {
 		strbuf_rtrim(&olddotgit);
 		if (!is_absolute_path(olddotgit.buf)) {
 			strbuf_insertf(&olddotgit, 0, "%s/", backlink.buf);
 			strbuf_realpath_forgiving(&olddotgit, olddotgit.buf, 0);
 		}
-		if (fspathcmp(olddotgit.buf, dotgit.buf))
+		if (fspathcmp(olddotgit.buf, dotgit.buf)) {
 			repair = _("gitdir incorrect");
+			repair_path = gitdir.buf;
+		}
 	}
 
 	if (repair) {
-		fn(0, gitdir.buf, repair, cb_data);
+		fn(0, repair_path, repair, cb_data);
 		write_worktree_linking_files(repo, dotgit.buf,
 					     gitdir.buf, use_relative_paths);
 		remove_duplicate_gitdirs(repo, path, backlink.buf,

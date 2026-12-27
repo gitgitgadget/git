@@ -173,6 +173,18 @@ If both the main worktree and linked worktrees have been moved or copied manuall
 then running `repair` in the main worktree and specifying the new _<path>_
 of each linked worktree will reestablish all connections in both
 directions.
++
+The behavior of `repair` differs depending on whether worktree paths are
+specified.
++
+When no paths are specified, `repair` repairs administrative files for worktrees
+known to the repository. If an existing, valid `.git` file identifies a
+different worktree, it is left untouched to avoid accidentally modifying an
+unrelated worktree at the same path.
++
+When paths are specified, `repair` attempts to repair the links for those paths.
+In this case, it can use the specified path to identify the worktree to repair,
+even if an existing `.git` file does not identify the expected worktree.
 
 `unlock`::
 
