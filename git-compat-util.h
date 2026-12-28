@@ -1017,10 +1017,20 @@ int git_regcomp(regex_t *preg, const char *pattern, int cflags);
 # define FORCE_DIR_SET_GID 0
 #endif
 
+/*
+ * Stat a file that this process has just written, such that the result stays
+ * what lstat() sees after the file is closed. Returns -1 if that cannot be
+ * promised, and the caller has to lstat() the file after closing it.
+ */
+#ifndef fstat_written
 #ifdef UNRELIABLE_FSTAT
-#define fstat_is_reliable() 0
+static inline int fstat_written(int fd UNUSED, struct stat *st UNUSED)
+{
+	return -1;
+}
 #else
-#define fstat_is_reliable() 1
+#define fstat_written(fd, st) fstat((fd), (st))
+#endif
 #endif
 
 /* usage.c: only to be used for testing BUG() implementation (see test-tool) */
