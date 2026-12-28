@@ -69,6 +69,50 @@ static int show_recursive(struct ls_tree_options *options, const char *base,
 	if (!options->pathspec.nr)
 		return 0;
 
+	if (options->pathspec.literal_index &&
+	    pathspec_ensure_literal_ancestors(&options->pathspec)) {
+		const struct pathspec_literal_index *idx =
+			options->pathspec.literal_index;
+		size_t len = strlen(pathname);
+		size_t total = baselen + len;
+		uint32_t raw_hash, final_hash, key_len;
+
+		if (!total || total > UINT32_MAX)
+			return 0;
+		key_len = (uint32_t)total;
+		raw_hash = pathspec_hash_buf(PATHSPEC_FNV_OFFSET, base, baselen);
+		raw_hash = pathspec_hash_buf(raw_hash, pathname, len);
+		final_hash = pathspec_literal_hash_finalize(raw_hash);
+
+		if (idx->ancestors &&
+		    pathspec_literal_len_possible(key_len,
+						  idx->min_ancestor_len,
+						  idx->max_ancestor_len,
+						  idx->ancestor_len_mask) &&
+		    pathspec_literal_find_pair(idx->ancestors,
+					       idx->ancestor_mask,
+					       options->pathspec.items,
+					       final_hash,
+					       base, baselen, pathname, len))
+			return 1;
+
+		if (pathspec_literal_len_possible(key_len,
+						  idx->min_key_len,
+						  idx->max_key_len,
+						  idx->key_len_mask)) {
+			const struct pathspec_literal_entry *e =
+				pathspec_literal_find_pair(idx->exact,
+							   idx->exact_mask,
+							   options->pathspec.items,
+							   final_hash,
+							   base, baselen,
+							   pathname, len);
+			if (e && (e->flags & PATHSPEC_LITERAL_EXACT_WITH_SLASH))
+				return 1;
+		}
+		return 0;
+	}
+
 	for (i = 0; i < options->pathspec.nr; i++) {
 		const char *spec = options->pathspec.items[i].match;
 		size_t len, speclen;
@@ -427,6 +471,7 @@ int cmd_ls_tree(int argc,
 	for (i = 0; i < options.pathspec.nr; i++)
 		options.pathspec.items[i].nowildcard_len = options.pathspec.items[i].len;
 	options.pathspec.has_wildcard = 0;
+	pathspec_build_literal_index(&options.pathspec);
 	tree = repo_parse_tree_indirect(the_repository, &oid);
 	if (!tree)
 		die("not a tree object");

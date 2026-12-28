@@ -182,4 +182,50 @@ test_expect_success 'log handles indexed literal pathspecs for gitlinks and deep
 	test_cmp expect actual
 '
 
+test_expect_success 'ls-tree show_recursive handles trailing slash and literal brackets' '
+	mkdir -p "dir/[a]" &&
+	touch "dir/[a]/file.txt" &&
+	git add "dir/[a]/file.txt" &&
+	git commit -q -m brackets &&
+
+	git ls-tree -r --name-only HEAD -- $PAD "dir/[a]/file.txt" >actual &&
+	test_grep "^dir/\[a\]/file.txt$" actual &&
+	test_grep ! "^dir/a/file.txt$" actual &&
+
+	cat >expect <<-EOF &&
+	b/c
+	b/d
+	b/sub/e
+	b/sub/f
+	foo
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-tree --name-only HEAD -- $PAD b b/sub/ foo >actual &&
+	test_cmp expect actual &&
+
+	cat >expect <<-EOF &&
+	b
+	b/c
+	b/d
+	b/sub
+	b/sub/e
+	b/sub/f
+	foo
+	foo/bar
+	pad
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-tree -t --name-only HEAD -- $PAD b b/sub/ foo/bar >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files -m filters correctly with indexed literal pathspecs' '
+	echo changed >foo/bar &&
+	echo changed >a &&
+	echo foo/bar >expect &&
+	git ls-files -m -- $PAD foo/bar >actual &&
+	test_cmp expect actual &&
+	git checkout -- foo/bar a
+'
+
 test_done
