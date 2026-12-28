@@ -190,9 +190,9 @@ test_expect_failure 'missed conflict if rename not detected' '
 #   Commit C: rename a->b, add unrelated a
 
 test_setup_break_detection_3 () {
-	git init break-detection-3 &&
+	git init "break-detection-3-$1" &&
 	(
-		cd break-detection-3 &&
+		cd "break-detection-3-$1" &&
 
 		printf "1\n2\n3\n4\n5\n" >a &&
 		git add a &&
@@ -211,17 +211,17 @@ test_setup_break_detection_3 () {
 	)
 }
 
-test_expect_failure 'detect rename/add-source and preserve all data' '
-	test_setup_break_detection_3 &&
+test_expect_success 'detect rename/add-source and preserve all data' '
+	test_setup_break_detection_3 a &&
 	(
-		cd break-detection-3 &&
+		cd break-detection-3-a &&
 
 		git checkout B^0 &&
 
 		git merge -s recursive C^0 &&
 
 		git ls-files -s >out &&
-		test_line_count = 2 out &&
+		test_known_broken test_line_count = 2 out &&
 		git ls-files -u >out &&
 		test_line_count = 2 out &&
 		git ls-files -o >out &&
@@ -238,17 +238,17 @@ test_expect_failure 'detect rename/add-source and preserve all data' '
 	)
 '
 
-test_expect_failure 'detect rename/add-source and preserve all data, merge other way' '
-	test_setup_break_detection_3 &&
+test_expect_success 'detect rename/add-source and preserve all data, merge other way' '
+	test_setup_break_detection_3 b &&
 	(
-		cd break-detection-3 &&
+		cd break-detection-3-b &&
 
 		git checkout C^0 &&
 
 		git merge -s recursive B^0 &&
 
 		git ls-files -s >out &&
-		test_line_count = 2 out &&
+		test_known_broken test_line_count = 2 out &&
 		git ls-files -u >out &&
 		test_line_count = 2 out &&
 		git ls-files -o >out &&
@@ -703,14 +703,14 @@ test_setup_rename_rename_1to2_add_source_1 () {
 	)
 }
 
-test_expect_failure 'detect conflict with rename/rename(1to2)/add-source merge' '
+test_expect_success 'detect conflict with rename/rename(1to2)/add-source merge' '
 	test_setup_rename_rename_1to2_add_source_1 &&
 	(
 		cd rename-rename-1to2-add-source-1 &&
 
 		git checkout B^0 &&
 
-		test_must_fail git merge -s recursive C^0 &&
+		test_known_broken test_expect_code 1 git merge -s recursive C^0 &&
 
 		git ls-files -s >out &&
 		test_line_count = 4 out &&
@@ -718,7 +718,7 @@ test_expect_failure 'detect conflict with rename/rename(1to2)/add-source merge' 
 		test_line_count = 1 out &&
 
 		git rev-parse >expect         \
-			C:a   A:a   B:b   C:C &&
+			C:a   A:a   B:b   C:c &&
 		git rev-parse >actual          \
 			:3:a  :1:a  :2:b  :3:c &&
 		test_cmp expect actual &&
