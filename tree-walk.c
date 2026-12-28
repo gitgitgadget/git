@@ -1015,6 +1015,109 @@ static int match_wildcard_base(const struct pathspec_item *item,
 	return entry_interesting;
 }
 
+static enum interesting do_match_literal(const struct name_entry *entry,
+					 size_t pathlen,
+					 const struct strbuf *base,
+					 const struct pathspec *ps)
+{
+	const struct pathspec_literal_index *idx = ps->literal_index;
+	const char *base_str = base->buf;
+	size_t baselen = base->len;
+	uint32_t raw_hash = PATHSPEC_FNV_OFFSET;
+	uint32_t base_raw_hash = PATHSPEC_FNV_OFFSET;
+	size_t full_len, pos;
+	int is_dir = S_ISDIR(entry->mode);
+	int is_gitlink = S_ISGITLINK(entry->mode);
+
+	if (idx->has_empty_no_slash)
+		return all_entries_interesting;
+
+	if (idx->has_empty_with_slash) {
+		if (baselen > 0 && base_str[0] == '/')
+			return all_entries_interesting;
+		if (!baselen && pathlen > 0 && entry->path[0] == '/')
+			return entry_interesting;
+	}
+
+	/* Hash base once, checking each directory boundary for exact match. */
+	for (pos = 0; pos < baselen; pos++) {
+		unsigned char c = (unsigned char)base_str[pos];
+
+		if (c == '/' && pos > 0 &&
+		    pathspec_literal_len_possible((uint32_t)pos,
+						  idx->min_key_len,
+						  idx->max_key_len,
+						  idx->key_len_mask)) {
+			uint32_t h = pathspec_literal_hash_finalize(raw_hash);
+			if (pathspec_literal_find(idx->exact, idx->exact_mask,
+						  ps->items, h,
+						  base_str, (uint32_t)pos))
+				return all_entries_interesting;
+		}
+		if (pos == baselen - 1)
+			base_raw_hash = raw_hash;
+		raw_hash = pathspec_hash_step(raw_hash, c);
+	}
+
+	/*
+	 * If base itself is not an ancestor of any pathspec (and matched no
+	 * exact directory prefix above), nothing in this directory can match.
+	 */
+	if (baselen > 0) {
+		uint32_t base_key_len = (uint32_t)(baselen - 1);
+		uint32_t base_hash;
+
+		if (!idx->ancestors ||
+		    !pathspec_literal_len_possible(base_key_len,
+						   idx->min_ancestor_len,
+						   idx->max_ancestor_len,
+						   idx->ancestor_len_mask))
+			return all_entries_not_interesting;
+		base_hash = pathspec_literal_hash_finalize(base_raw_hash);
+		if (!pathspec_literal_find(idx->ancestors, idx->ancestor_mask,
+					   ps->items, base_hash,
+					   base_str, base_key_len))
+			return all_entries_not_interesting;
+	}
+
+	full_len = baselen + pathlen;
+	if (full_len > 0 && full_len <= UINT32_MAX) {
+		uint32_t full_hash = pathspec_literal_hash_finalize(
+			pathspec_hash_buf(raw_hash, entry->path, pathlen));
+		uint32_t key_len = (uint32_t)full_len;
+
+		if (pathspec_literal_len_possible(key_len,
+						  idx->min_key_len,
+						  idx->max_key_len,
+						  idx->key_len_mask)) {
+			const struct pathspec_literal_entry *e =
+				pathspec_literal_find_pair(idx->exact,
+							   idx->exact_mask,
+							   ps->items, full_hash,
+							   base_str, baselen,
+							   entry->path, pathlen);
+			if (e && ((e->flags & PATHSPEC_LITERAL_EXACT_NO_SLASH) ||
+				  ((is_dir || is_gitlink) &&
+				   (e->flags & PATHSPEC_LITERAL_EXACT_WITH_SLASH))))
+				return entry_interesting;
+		}
+
+		if (is_dir && idx->ancestors &&
+		    pathspec_literal_len_possible(key_len,
+						  idx->min_ancestor_len,
+						  idx->max_ancestor_len,
+						  idx->ancestor_len_mask) &&
+		    pathspec_literal_find_pair(idx->ancestors,
+					       idx->ancestor_mask,
+					       ps->items, full_hash,
+					       base_str, baselen,
+					       entry->path, pathlen))
+			return entry_interesting;
+	}
+
+	return entry_not_interesting;
+}
+
 /*
  * Is a tree entry interesting given the pathspec we have?
  *
@@ -1054,6 +1157,10 @@ static enum interesting do_match(struct index_state *istate,
 	}
 
 	pathlen = tree_entry_len(entry);
+
+	if (ps->literal_index && !exclude &&
+	    pathspec_ensure_literal_ancestors(ps))
+		return do_match_literal(entry, pathlen, base, ps);
 
 	for (i = ps->nr - 1; i >= 0; i--) {
 		const struct pathspec_item *item = ps->items+i;

@@ -600,7 +600,9 @@ static void free_literal_pathspec_index(struct pathspec *pathspec)
 {
 	if (!pathspec->literal_index)
 		return;
+	pthread_mutex_destroy(&pathspec->literal_index->ancestors_mutex);
 	free(pathspec->literal_index->exact);
+	free(pathspec->literal_index->ancestors);
 	free(pathspec->literal_index->next);
 	FREE_AND_NULL(pathspec->literal_index);
 }
@@ -616,10 +618,214 @@ static void record_len_stats(uint32_t len, uint32_t *min_len,
 		*len_mask |= (uint64_t)1 << len;
 }
 
+static void ancestor_table_grow(struct pathspec_literal_index *idx)
+{
+	size_t old_cap = idx->ancestors ? (size_t)idx->ancestor_mask + 1 : 0;
+	size_t new_cap = old_cap ? old_cap * 2 : 64;
+	struct pathspec_literal_entry *new_table;
+	uint32_t new_mask = (uint32_t)(new_cap - 1);
+	size_t s;
+
+	ALLOC_ARRAY(new_table, new_cap);
+	for (s = 0; s < new_cap; s++)
+		new_table[s].item_idx = -1;
+
+	for (s = 0; s < old_cap; s++) {
+		const struct pathspec_literal_entry *old = &idx->ancestors[s];
+		uint32_t slot;
+
+		if (old->item_idx < 0)
+			continue;
+		slot = old->hash & new_mask;
+		while (new_table[slot].item_idx >= 0)
+			slot = (slot + 1) & new_mask;
+		new_table[slot] = *old;
+	}
+
+	free(idx->ancestors);
+	idx->ancestors = new_table;
+	idx->ancestor_mask = new_mask;
+}
+
+static int ancestor_table_insert(struct pathspec_literal_index *idx,
+				 const struct pathspec_item *items,
+				 size_t *ancestor_nr,
+				 uint32_t hash, const char *key,
+				 uint32_t key_len, int32_t item_idx)
+{
+	uint32_t slot;
+
+	if (!idx->ancestors ||
+	    (*ancestor_nr + 1) * 2 > (size_t)idx->ancestor_mask + 1) {
+		if (idx->ancestors &&
+		    (size_t)idx->ancestor_mask + 1 > (size_t)UINT32_MAX / 2)
+			return -1;
+		ancestor_table_grow(idx);
+	}
+
+	slot = hash & idx->ancestor_mask;
+	for (;; slot = (slot + 1) & idx->ancestor_mask) {
+		struct pathspec_literal_entry *e = &idx->ancestors[slot];
+
+		if (e->item_idx < 0) {
+			e->hash = hash;
+			e->key_len = key_len;
+			e->item_idx = item_idx;
+			e->flags = 0;
+			(*ancestor_nr)++;
+			record_len_stats(key_len, &idx->min_ancestor_len,
+					 &idx->max_ancestor_len,
+					 &idx->ancestor_len_mask);
+			return 1;
+		}
+		if (e->hash == hash && e->key_len == key_len &&
+		    !memcmp(items[e->item_idx].match, key, key_len))
+			return 0;
+	}
+}
+
+static inline int literal_ancestors_load(struct pathspec_literal_index *idx)
+{
+#if !HAVE_THREADS
+	return idx->ancestors_built;
+#elif defined(__GNUC__) || defined(__clang__)
+	return __atomic_load_n(&idx->ancestors_built, __ATOMIC_ACQUIRE);
+#else
+	int val;
+
+	pthread_mutex_lock(&idx->ancestors_mutex);
+	val = idx->ancestors_built;
+	pthread_mutex_unlock(&idx->ancestors_mutex);
+	return val;
+#endif
+}
+
+static inline void literal_ancestors_store(struct pathspec_literal_index *idx, int val)
+{
+#if !HAVE_THREADS
+	idx->ancestors_built = val;
+#elif defined(__GNUC__) || defined(__clang__)
+	__atomic_store_n(&idx->ancestors_built, val, __ATOMIC_RELEASE);
+#else
+	idx->ancestors_built = val; /* caller holds idx->ancestors_mutex */
+#endif
+}
+
+int pathspec_ensure_literal_ancestors(const struct pathspec *pathspec)
+{
+	struct pathspec_literal_index *idx = pathspec->literal_index;
+	size_t ancestor_nr = 0;
+	int i, state;
+
+	if (!idx)
+		return 0;
+	state = literal_ancestors_load(idx);
+	if (state)
+		return state > 0;
+
+	pthread_mutex_lock(&idx->ancestors_mutex);
+	if (idx->ancestors_built) {
+		state = idx->ancestors_built;
+		goto unlock;
+	}
+
+	for (i = 0; i < pathspec->nr; i++) {
+		const struct pathspec_item *item = &pathspec->items[i];
+		int key_len = pathspec_literal_key_len(item->match, item->len);
+		uint32_t raw_hash = PATHSPEC_FNV_OFFSET;
+		int slash_pos[64];
+		uint32_t slash_hash[64];
+		int n_slashes = 0, pos, s;
+		int overflow = 0;
+
+		for (pos = 0; pos < key_len; pos++) {
+			unsigned char c = (unsigned char)item->match[pos];
+
+			if (c == '/' && pos > 0) {
+				if (n_slashes < 64) {
+					slash_pos[n_slashes] = pos;
+					slash_hash[n_slashes] =
+						pathspec_literal_hash_finalize(raw_hash);
+					n_slashes++;
+				} else {
+					overflow = 1;
+				}
+			}
+			raw_hash = pathspec_hash_step(raw_hash, c);
+		}
+
+		/*
+		 * Pre-size to exact table capacity on first directory seen to
+		 * avoid repeated small rehashes on large pathspec sets.
+		 */
+		if (n_slashes && !idx->ancestors) {
+			size_t init_cap = (size_t)idx->exact_mask + 1;
+			struct pathspec_literal_entry *table;
+			size_t k;
+
+			ALLOC_ARRAY(table, init_cap);
+			for (k = 0; k < init_cap; k++)
+				table[k].item_idx = -1;
+			idx->ancestors = table;
+			idx->ancestor_mask = idx->exact_mask;
+		}
+
+		if (overflow) {
+			raw_hash = PATHSPEC_FNV_OFFSET;
+			for (pos = 0; pos < key_len; pos++) {
+				unsigned char c = (unsigned char)item->match[pos];
+
+				if (c == '/' && pos > 0) {
+					uint32_t h = pathspec_literal_hash_finalize(raw_hash);
+					if (ancestor_table_insert(idx, pathspec->items,
+								  &ancestor_nr, h,
+								  item->match,
+								  (uint32_t)pos, i) < 0)
+						goto fail;
+				}
+				raw_hash = pathspec_hash_step(raw_hash, c);
+			}
+			continue;
+		}
+
+		/*
+		 * Walk deepest-to-shallowest: if a directory is already in the
+		 * table, all of its parents are guaranteed to be there too.
+		 */
+		for (s = n_slashes - 1; s >= 0; s--) {
+			int ins = ancestor_table_insert(idx, pathspec->items,
+							&ancestor_nr,
+							slash_hash[s],
+							item->match,
+							(uint32_t)slash_pos[s], i);
+			if (ins < 0)
+				goto fail;
+			if (ins == 0)
+				break;
+		}
+	}
+
+	state = 1;
+	literal_ancestors_store(idx, state);
+	goto unlock;
+
+fail:
+	FREE_AND_NULL(idx->ancestors);
+	idx->ancestor_mask = 0;
+	idx->min_ancestor_len = UINT32_MAX;
+	idx->max_ancestor_len = 0;
+	idx->ancestor_len_mask = 0;
+	state = -1;
+	literal_ancestors_store(idx, state);
+unlock:
+	pthread_mutex_unlock(&idx->ancestors_mutex);
+	return state > 0;
+}
+
 static void dup_literal_pathspec_index(struct pathspec *dst,
 				       const struct pathspec *src)
 {
-	const struct pathspec_literal_index *sidx = src->literal_index;
+	struct pathspec_literal_index *sidx = src->literal_index;
 	struct pathspec_literal_index *didx;
 	size_t exact_cap;
 
@@ -628,8 +834,21 @@ static void dup_literal_pathspec_index(struct pathspec *dst,
 
 	didx = xmalloc(sizeof(*didx));
 	*didx = *sidx;
+	pthread_mutex_init(&didx->ancestors_mutex, NULL);
 	exact_cap = (size_t)sidx->exact_mask + 1;
 	DUP_ARRAY(didx->exact, sidx->exact, exact_cap);
+	if (literal_ancestors_load(sidx) > 0 && sidx->ancestors) {
+		size_t ancestor_cap = (size_t)sidx->ancestor_mask + 1;
+		DUP_ARRAY(didx->ancestors, sidx->ancestors, ancestor_cap);
+		didx->ancestors_built = 1;
+	} else {
+		didx->ancestors = NULL;
+		didx->ancestor_mask = 0;
+		didx->min_ancestor_len = UINT32_MAX;
+		didx->max_ancestor_len = 0;
+		didx->ancestor_len_mask = 0;
+		didx->ancestors_built = 0;
+	}
 	DUP_ARRAY(didx->next, sidx->next, dst->nr);
 	dst->literal_index = didx;
 }
@@ -669,8 +888,10 @@ void pathspec_build_literal_index(struct pathspec *pathspec)
 	}
 
 	idx = xcalloc(1, sizeof(*idx));
+	pthread_mutex_init(&idx->ancestors_mutex, NULL);
 	idx->exact_mask = (uint32_t)(table_size - 1);
 	idx->min_key_len = UINT32_MAX;
+	idx->min_ancestor_len = UINT32_MAX;
 	idx->empty_head = -1;
 	ALLOC_ARRAY(idx->exact, table_size);
 	ALLOC_ARRAY(idx->next, pathspec->nr);

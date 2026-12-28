@@ -1,6 +1,8 @@
 #ifndef PATHSPEC_H
 #define PATHSPEC_H
 
+#include "thread-utils.h"
+
 struct index_state;
 
 /* Pathspec magic */
@@ -37,12 +39,19 @@ struct pathspec_literal_entry {
 
 struct pathspec_literal_index {
 	uint32_t exact_mask;
+	uint32_t ancestor_mask;
 	uint32_t min_key_len;
 	uint32_t max_key_len;
 	uint64_t key_len_mask;
+	uint32_t min_ancestor_len;
+	uint32_t max_ancestor_len;
+	uint64_t ancestor_len_mask;
 	struct pathspec_literal_entry *exact;
+	struct pathspec_literal_entry *ancestors;
 	int *next;
 	int32_t empty_head;
+	int ancestors_built;
+	pthread_mutex_t ancestors_mutex;
 	unsigned int has_empty_no_slash:1;
 	unsigned int has_empty_with_slash:1;
 };
@@ -140,7 +149,34 @@ pathspec_literal_find(const struct pathspec_literal_entry *table,
 	}
 }
 
+static inline const struct pathspec_literal_entry *
+pathspec_literal_find_pair(const struct pathspec_literal_entry *table,
+			   uint32_t mask,
+			   const struct pathspec_item *items,
+			   uint32_t hash,
+			   const char *a, size_t alen,
+			   const char *b, size_t blen)
+{
+	size_t total = alen + blen;
+	uint32_t slot = hash & mask;
+
+	for (;; slot = (slot + 1) & mask) {
+		const struct pathspec_literal_entry *e = &table[slot];
+		const char *m;
+
+		if (e->item_idx < 0)
+			return NULL;
+		if (e->hash != hash || e->key_len != total)
+			continue;
+		m = items[e->item_idx].match;
+		if ((!alen || !memcmp(m, a, alen)) &&
+		    (!blen || !memcmp(m + alen, b, blen)))
+			return e;
+	}
+}
+
 void pathspec_build_literal_index(struct pathspec *pathspec);
+int pathspec_ensure_literal_ancestors(const struct pathspec *pathspec);
 
 #define GUARD_PATHSPEC(ps, mask) \
 	do { \
