@@ -818,6 +818,77 @@ static int mingw_open_existing(const wchar_t *filename, int oflags, ...)
 }
 
 /*
+ * Create a new file, failing with EEXIST if anything is already at the path.
+ *
+ * When the path is a symbolic link to a non-existing file, `_wopen()` would
+ * follow it and create that file. Not what we want: Linux would say `EEXIST`
+ * in that instance, which is therefore what Git expects. CREATE_NEW together
+ * with FILE_FLAG_OPEN_REPARSE_POINT does not follow the link.
+ */
+static int mingw_open_create_new(const wchar_t *filename, int oflags, ...)
+{
+	SECURITY_ATTRIBUTES security_attributes = {
+		.nLength = sizeof(security_attributes),
+		.bInheritHandle = !(oflags & O_NOINHERIT),
+	};
+	HANDLE handle;
+	DWORD access;
+	va_list args;
+	int fd, mode;
+
+	/* only these flags are supported */
+	if ((oflags & ~(O_ACCMODE | O_NOINHERIT)) != (O_CREAT | O_EXCL)) {
+		errno = ENOSYS;
+		return -1;
+	}
+
+	va_start(args, oflags);
+	mode = va_arg(args, int);
+	va_end(args);
+
+	switch (oflags & O_ACCMODE) {
+	case O_RDWR:
+		access = GENERIC_READ | GENERIC_WRITE;
+		break;
+	case O_WRONLY:
+		access = GENERIC_WRITE;
+		break;
+	default:
+		access = GENERIC_READ;
+		break;
+	}
+
+	/* Like `_wopen()`, do not share the file for deletion. */
+	handle = CreateFileW(filename, access,
+			     FILE_SHARE_WRITE | FILE_SHARE_READ,
+			     &security_attributes, CREATE_NEW,
+			     FILE_FLAG_OPEN_REPARSE_POINT |
+			     ((mode & S_IWUSR) ? FILE_ATTRIBUTE_NORMAL :
+						 FILE_ATTRIBUTE_READONLY),
+			     NULL);
+	if (handle == INVALID_HANDLE_VALUE) {
+		DWORD err = GetLastError();
+
+		/* See `mingw_open_append()` for why we have this conversion. */
+		if (err == ERROR_INVALID_PARAMETER)
+			err = ERROR_PATH_NOT_FOUND;
+
+		errno = err_win_to_posix(err);
+		return -1;
+	}
+
+	fd = _open_osfhandle((intptr_t)handle, oflags | O_BINARY);
+	if (fd < 0) {
+		int saved_errno = errno;
+
+		CloseHandle(handle);
+		DeleteFileW(filename);
+		errno = saved_errno;
+	}
+	return fd;
+}
+
+/*
  * Does the pathname map to the local named pipe filesystem?
  * That is, does it have a "//./pipe/" prefix?
  */
@@ -840,7 +911,6 @@ int mingw_open (const char *filename, int oflags, ...)
 	int fd, create = (oflags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
 	wchar_t wfilename[MAX_PATH];
 	open_fn_t open_fn;
-	WIN32_FILE_ATTRIBUTE_DATA fdata;
 
 	DECLARE_PROC_ADDR(ntdll.dll, NTSTATUS, NTAPI, RtlGetLastNtStatus, void);
 
@@ -857,6 +927,9 @@ int mingw_open (const char *filename, int oflags, ...)
 		open_fn = mingw_open_append;
 	else if (!(oflags & ~(O_ACCMODE | O_NOINHERIT)))
 		open_fn = mingw_open_existing;
+	else if (create && !is_local_named_pipe_path(filename) &&
+		 strcmp(filename, "/dev/null"))
+		open_fn = mingw_open_create_new;
 	else
 		open_fn = _wopen;
 
@@ -865,28 +938,14 @@ int mingw_open (const char *filename, int oflags, ...)
 	else if (xutftowcs_path(wfilename, filename) < 0)
 		return -1;
 
-	/*
-	 * When `symlink` exists and is a symbolic link pointing to a
-	 * non-existing file, `_wopen(symlink, O_CREAT | O_EXCL)` would
-	 * create that file. Not what we want: Linux would say `EEXIST`
-	 * in that instance, which is therefore what Git expects.
-	 */
-	if (create &&
-	    GetFileAttributesExW(wfilename, GetFileExInfoStandard, &fdata) &&
-	    (fdata.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-		errno = EEXIST;
-		return -1;
-	}
-
 	fd = open_fn(wfilename, oflags, mode);
 
 	/*
-	 * Internally, `_wopen()` uses the `CreateFile()` API with CREATE_NEW,
-	 * which may error out with ERROR_ACCESS_DENIED and an NtStatus of
-	 * STATUS_DELETE_PENDING when the file is scheduled for deletion via
-	 * `DeleteFileW()`. The file essentially exists, so we map errno to
-	 * EEXIST instead of EACCESS so that callers don't have to special-case
-	 * this.
+	 * Creating a file with CREATE_NEW may error out with
+	 * ERROR_ACCESS_DENIED and an NtStatus of STATUS_DELETE_PENDING when
+	 * the file is scheduled for deletion via `DeleteFileW()`. The file
+	 * essentially exists, so we map errno to EEXIST instead of EACCESS so
+	 * that callers don't have to special-case this.
 	 *
 	 * This fixes issues for example with the lockfile interface when one
 	 * process has a lock that it is about to commit or release while
@@ -910,7 +969,7 @@ int mingw_open (const char *filename, int oflags, ...)
 		 * again *without* the O_CREAT flag (that corresponds to the
 		 * CREATE_ALWAYS flag of CreateFile()).
 		 */
-		if (fd < 0 && errno == EACCES)
+		if (fd < 0 && errno == EACCES && !create)
 			fd = open_fn(wfilename, oflags & ~O_CREAT, mode);
 		if (fd >= 0 && set_hidden_flag(wfilename, 1))
 			warning("could not mark '%s' as hidden.", filename);
