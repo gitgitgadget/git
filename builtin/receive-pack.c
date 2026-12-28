@@ -1828,12 +1828,10 @@ static void set_connectivity_errors(struct command *commands,
 		odb_transaction_env(transaction, &env);
 		opt.env = env.v;
 
-		if (!check_connected(the_repository,
-				     command_singleton_iterator,
-				     &singleton, &opt))
-			continue;
-
-		cmd->error_string = "missing necessary objects";
+		if (check_connected(the_repository,
+				    command_singleton_iterator,
+				    &singleton, &opt))
+			cmd->error_string = "missing necessary objects";
 
 		strvec_clear(&env);
 	}

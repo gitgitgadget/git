@@ -97,6 +97,33 @@ test_expect_success TEE_DOES_NOT_HANG \
 	test_must_fail git -C remote.git rev-list $(git -C repo rev-parse HEAD)
 '
 
+test_expect_success TEE_DOES_NOT_HANG \
+	'receive-pack missing objects rejects only the affected ref' '
+	test_when_finished rm -rf repo remote.git setup.git &&
+
+	git init repo &&
+	git -C repo commit --allow-empty -m 1 &&
+	git clone --bare repo setup.git &&
+	git -C repo commit --allow-empty -m 2 &&
+	git -C repo checkout --orphan other &&
+	git -C repo commit --allow-empty -m other &&
+
+	# Capture git-send-pack(1) output sent to git-receive-pack(1).
+	git -C repo send-pack ../setup.git --all \
+		--receive-pack="tee ${SQ}$(pwd)/out${SQ} | git-receive-pack" &&
+
+	# Replay it on a new empty repository, which lacks the parent
+	# of main but has everything that "other" needs.
+	git init --bare remote.git &&
+	git receive-pack remote.git <out >actual 2>err &&
+
+	test_grep "main.*missing necessary objects" actual &&
+	test_must_fail git -C remote.git rev-parse --verify refs/heads/main &&
+	git -C repo rev-parse other >expect &&
+	git -C remote.git rev-parse other >actual &&
+	test_cmp expect actual
+'
+
 test_expect_success 'receive-pack rejects multiple updates for the same ref' '
 	test_when_finished "rm -rf repo remote.git" &&
 
