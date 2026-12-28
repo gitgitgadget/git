@@ -22,6 +22,70 @@ struct index_state;
 
 #define PATHSPEC_ONESTAR 1	/* the pathspec pattern satisfies GFNM_ONESTAR */
 
+#define PATHSPEC_LITERAL_EXACT_NO_SLASH   1u
+#define PATHSPEC_LITERAL_EXACT_WITH_SLASH 2u
+
+#define PATHSPEC_FNV_OFFSET 0x811c9dc5u
+#define PATHSPEC_FNV_PRIME  0x01000193u
+
+struct pathspec_literal_entry {
+	uint32_t hash;
+	uint32_t key_len;
+	int32_t item_idx;
+	uint32_t flags;
+};
+
+struct pathspec_literal_index {
+	uint32_t exact_mask;
+	uint32_t min_key_len;
+	uint32_t max_key_len;
+	uint64_t key_len_mask;
+	struct pathspec_literal_entry *exact;
+	int *next;
+	int32_t empty_head;
+	unsigned int has_empty_no_slash:1;
+	unsigned int has_empty_with_slash:1;
+};
+
+static inline int pathspec_literal_key_len(const char *match, int len)
+{
+	if (len > 0 && match[len - 1] == '/')
+		return len - 1;
+	return len;
+}
+
+static inline uint32_t pathspec_hash_step(uint32_t hash, unsigned char c)
+{
+	return (hash ^ c) * PATHSPEC_FNV_PRIME;
+}
+
+static inline uint32_t pathspec_hash_buf(uint32_t hash, const char *buf,
+					 size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++)
+		hash = pathspec_hash_step(hash, (unsigned char)buf[i]);
+	return hash;
+}
+
+static inline uint32_t pathspec_literal_hash_finalize(uint32_t hash)
+{
+	return hash ^ (hash >> 16);
+}
+
+static inline int pathspec_literal_len_possible(uint32_t len,
+						uint32_t min_len,
+						uint32_t max_len,
+						uint64_t len_mask)
+{
+	if (len < min_len || len > max_len)
+		return 0;
+	if (len < 64 && !((len_mask >> len) & 1))
+		return 0;
+	return 1;
+}
+
 /**
  * See glossary-content.txt for the syntax of pathspec.
  * In memory, a pathspec set is represented by "struct pathspec" and is
@@ -53,7 +117,30 @@ struct pathspec {
 		} *attr_match;
 		struct attr_check *attr_check;
 	} *items;
+	struct pathspec_literal_index *literal_index;
 };
+
+static inline const struct pathspec_literal_entry *
+pathspec_literal_find(const struct pathspec_literal_entry *table,
+		      uint32_t mask,
+		      const struct pathspec_item *items,
+		      uint32_t hash,
+		      const char *key, uint32_t key_len)
+{
+	uint32_t slot = hash & mask;
+
+	for (;; slot = (slot + 1) & mask) {
+		const struct pathspec_literal_entry *e = &table[slot];
+
+		if (e->item_idx < 0)
+			return NULL;
+		if (e->hash == hash && e->key_len == key_len &&
+		    !memcmp(items[e->item_idx].match, key, key_len))
+			return e;
+	}
+}
+
+void pathspec_build_literal_index(struct pathspec *pathspec);
 
 #define GUARD_PATHSPEC(ps, mask) \
 	do { \

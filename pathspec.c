@@ -592,6 +592,149 @@ static void NORETURN unsupported_magic(const char *pattern,
 	    pattern, sb.buf);
 }
 
+#define PATHSPEC_LITERAL_INDEX_MIN 16
+#define PATHSPEC_LITERAL_INDEX_MAGIC \
+	(PATHSPEC_FROMTOP | PATHSPEC_LITERAL | PATHSPEC_GLOB)
+
+static void free_literal_pathspec_index(struct pathspec *pathspec)
+{
+	if (!pathspec->literal_index)
+		return;
+	free(pathspec->literal_index->exact);
+	free(pathspec->literal_index->next);
+	FREE_AND_NULL(pathspec->literal_index);
+}
+
+static void record_len_stats(uint32_t len, uint32_t *min_len,
+			     uint32_t *max_len, uint64_t *len_mask)
+{
+	if (len < *min_len)
+		*min_len = len;
+	if (len > *max_len)
+		*max_len = len;
+	if (len < 64)
+		*len_mask |= (uint64_t)1 << len;
+}
+
+static void dup_literal_pathspec_index(struct pathspec *dst,
+				       const struct pathspec *src)
+{
+	const struct pathspec_literal_index *sidx = src->literal_index;
+	struct pathspec_literal_index *didx;
+	size_t exact_cap;
+
+	if (!sidx)
+		return;
+
+	didx = xmalloc(sizeof(*didx));
+	*didx = *sidx;
+	exact_cap = (size_t)sidx->exact_mask + 1;
+	DUP_ARRAY(didx->exact, sidx->exact, exact_cap);
+	DUP_ARRAY(didx->next, sidx->next, dst->nr);
+	dst->literal_index = didx;
+}
+
+void pathspec_build_literal_index(struct pathspec *pathspec)
+{
+	struct pathspec_literal_index *idx;
+	size_t table_size, s;
+	int i;
+
+	if (pathspec->literal_index)
+		return;
+
+	if (pathspec->nr < PATHSPEC_LITERAL_INDEX_MIN ||
+	    pathspec->has_wildcard ||
+	    (pathspec->magic & ~PATHSPEC_LITERAL_INDEX_MAGIC))
+		return;
+
+	/*
+	 * Trailing "//" (possible with :(top)) cannot be normalized by
+	 * stripping a single '/', so fall back to the linear matcher.
+	 */
+	for (i = 0; i < pathspec->nr; i++) {
+		const struct pathspec_item *item = &pathspec->items[i];
+
+		if (item->len >= 2 &&
+		    item->match[item->len - 1] == '/' &&
+		    item->match[item->len - 2] == '/')
+			return;
+	}
+
+	table_size = 32;
+	while (table_size < (size_t)pathspec->nr * 2) {
+		if (table_size > (size_t)UINT32_MAX / 2)
+			return;
+		table_size <<= 1;
+	}
+
+	idx = xcalloc(1, sizeof(*idx));
+	idx->exact_mask = (uint32_t)(table_size - 1);
+	idx->min_key_len = UINT32_MAX;
+	idx->empty_head = -1;
+	ALLOC_ARRAY(idx->exact, table_size);
+	ALLOC_ARRAY(idx->next, pathspec->nr);
+
+	for (s = 0; s < table_size; s++)
+		idx->exact[s].item_idx = -1;
+
+	/*
+	 * Insert in ascending order and prepend duplicates so duplicate key
+	 * chains and empty_head visit items in descending index order in O(1)
+	 * per item, matching do_match_pathspec()'s linear loop.
+	 */
+	for (i = 0; i < pathspec->nr; i++) {
+		const struct pathspec_item *item = &pathspec->items[i];
+		int key_len = pathspec_literal_key_len(item->match, item->len);
+		uint32_t flag = (key_len < item->len) ?
+				PATHSPEC_LITERAL_EXACT_WITH_SLASH :
+				PATHSPEC_LITERAL_EXACT_NO_SLASH;
+		uint32_t final_hash, slot;
+
+		if (!key_len) {
+			idx->next[i] = idx->empty_head;
+			idx->empty_head = i;
+			if (flag == PATHSPEC_LITERAL_EXACT_WITH_SLASH)
+				idx->has_empty_with_slash = 1;
+			else
+				idx->has_empty_no_slash = 1;
+			continue;
+		}
+
+		final_hash = pathspec_literal_hash_finalize(
+			pathspec_hash_buf(PATHSPEC_FNV_OFFSET,
+					  item->match, key_len));
+		slot = final_hash & idx->exact_mask;
+		for (;; slot = (slot + 1) & idx->exact_mask) {
+			struct pathspec_literal_entry *e = &idx->exact[slot];
+
+			if (e->item_idx < 0) {
+				e->hash = final_hash;
+				e->key_len = (uint32_t)key_len;
+				e->item_idx = i;
+				e->flags = flag;
+				idx->next[i] = -1;
+				record_len_stats((uint32_t)key_len,
+						 &idx->min_key_len,
+						 &idx->max_key_len,
+						 &idx->key_len_mask);
+				break;
+			}
+			if (e->hash == final_hash &&
+			    e->key_len == (uint32_t)key_len &&
+			    !memcmp(pathspec->items[e->item_idx].match,
+				    item->match, key_len)) {
+				idx->next[i] = e->item_idx;
+				e->item_idx = i;
+				e->flags |= flag;
+				break;
+			}
+		}
+	}
+
+	pathspec->literal_index = idx;
+}
+
 void parse_pathspec(struct pathspec *pathspec,
 		    unsigned magic_mask, unsigned flags,
 		    const char *prefix, const char **argv)
@@ -682,6 +825,8 @@ void parse_pathspec(struct pathspec *pathspec,
 			BUG("PATHSPEC_MAXDEPTH_VALID and PATHSPEC_KEEP_ORDER are incompatible");
 		QSORT(pathspec->items, pathspec->nr, pathspec_item_cmp);
 	}
+
+	pathspec_build_literal_index(pathspec);
 }
 
 void parse_pathspec_file(struct pathspec *pathspec, unsigned magic_mask,
@@ -725,6 +870,7 @@ void copy_pathspec(struct pathspec *dst, const struct pathspec *src)
 	int i, j;
 
 	*dst = *src;
+	dst->literal_index = NULL;
 	DUP_ARRAY(dst->items, src->items, dst->nr);
 
 	for (i = 0; i < dst->nr; i++) {
@@ -742,6 +888,11 @@ void copy_pathspec(struct pathspec *dst, const struct pathspec *src)
 
 		d->attr_check = attr_check_dup(s->attr_check);
 	}
+
+	if (src->literal_index)
+		dup_literal_pathspec_index(dst, src);
+	else
+		pathspec_build_literal_index(dst);
 }
 
 void clear_pathspec(struct pathspec *pathspec)
@@ -760,6 +911,7 @@ void clear_pathspec(struct pathspec *pathspec)
 			attr_check_free(pathspec->items[i].attr_check);
 	}
 
+	free_literal_pathspec_index(pathspec);
 	FREE_AND_NULL(pathspec->items);
 	pathspec->nr = 0;
 }

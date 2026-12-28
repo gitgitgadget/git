@@ -1,0 +1,140 @@
+#!/bin/sh
+
+test_description='literal pathspec index correctness'
+
+. ./test-lib.sh
+
+PAD=$(printf "pad/%02d " $(test_seq 1 20))
+deep=$(printf "d/%.0s" $(test_seq 1 68))
+deep_file="${deep}leaf.txt"
+long_file="long_$(printf "x%.0s" $(test_seq 1 100)).txt"
+
+test_expect_success 'setup repository with >= 16 literal pathspecs' '
+	mkdir -p b/sub dir/a foo foo-bar pad &&
+	touch a b/c b/d b/sub/e b/sub/f dir/a/file.txt \
+		foo/bar foo/barbaz foo/baz foo-bar/x "$long_file" &&
+	for i in $PAD
+	do
+		touch "$i" || return 1
+	done &&
+
+	git add . &&
+	blob=$(git hash-object -w --stdin </dev/null) &&
+	git update-index --add --cacheinfo 100644,"$blob","$deep_file" &&
+	git commit -q -m init &&
+	head=$(git rev-parse HEAD) &&
+	git update-index --add --cacheinfo 160000,"$head",submod &&
+	git commit -q -m submod
+'
+
+test_expect_success 'ls-files matches files, directories, trailing slashes, and duplicates' '
+	cat >expect <<-EOF &&
+	b/c
+	b/d
+	b/sub/e
+	b/sub/f
+	foo/bar
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-files -- $PAD b b/ b b/c foo/bar foo/bar/ >actual &&
+	test_cmp expect actual &&
+	git ls-files --error-unmatch -- $PAD b b/ b b/c foo/bar >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files --error-unmatch reports missing entry' '
+	test_must_fail git ls-files --error-unmatch -- $PAD missing 2>err &&
+	test_grep "did not match any file" err
+'
+
+test_expect_success 'ls-files handles trailing double slash via :(top)' '
+	printf "pad/%02d\n" $(test_seq 1 20) >expect &&
+	git ls-files -- $PAD ":(top)b//" >actual &&
+	test_cmp expect actual &&
+	git ls-files -- $PAD ":(top)submod//" >actual &&
+	test_cmp expect actual &&
+	test_must_fail git ls-files --error-unmatch -- $PAD ":(top)submod//"
+'
+
+test_expect_success 'ls-files handles gitlinks, files with trailing slash, and prefix confusion' '
+	cat >expect <<-EOF &&
+	foo-bar/x
+	foo/bar
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	submod
+	EOF
+	git ls-files -- $PAD a/ submod submod/ submod/inner foo/bar foo-bar >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files handles empty pathspec (.) and duplicates' '
+	git ls-files >expect &&
+	git ls-files -- $PAD . a . >actual &&
+	test_cmp expect actual &&
+	git ls-files --error-unmatch -- $PAD . a . >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files handles deep (>64 levels) and long (>64 bytes) paths' '
+	cat >expect <<-EOF &&
+	$deep_file
+	$long_file
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-files -- $PAD "$deep_file" "$long_file" >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files handles nonzero prefix and common prefix' '
+	rel_pad=$(printf "../pad/%02d " $(test_seq 1 20)) &&
+	cat >expect <<-EOF &&
+	c
+	sub/e
+	sub/f
+	$(printf "../pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git -C b ls-files -- $rel_pad c sub/ >actual &&
+	test_cmp expect actual &&
+
+	printf "pad/%02d\n" $(test_seq 1 20) >expect &&
+	git ls-files -- $PAD >actual &&
+	test_cmp expect actual &&
+	git ls-files --error-unmatch -- $PAD >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files handles :(glob) without wildcards and :(exclude) fallback' '
+	cat >expect <<-EOF &&
+	b/sub/e
+	b/sub/f
+	foo/bar
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-files -- $PAD ":(glob)foo/bar" ":(glob)b/sub/" >actual &&
+	test_cmp expect actual &&
+
+	cat >expect <<-EOF &&
+	b/c
+	b/sub/e
+	b/sub/f
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-files -- $PAD b ":!b/d" >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'ls-files handles many duplicate pathspecs' '
+	dups=$(printf "b/c %.0s" $(test_seq 1 40)) &&
+	echo b/c >expect &&
+	git ls-files -- $dups >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'rm --cached -r -n works with indexed literal pathspecs' '
+	git rm --cached -r -n -- $PAD b b/ foo/bar >actual &&
+	test_grep "rm .b/c." actual &&
+	test_grep "rm .foo/bar." actual &&
+	test_grep "rm .pad/01." actual
+'
+
+test_done

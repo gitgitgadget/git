@@ -496,6 +496,206 @@ static int match_pathspec_item(struct index_state *istate,
 	return 0;
 }
 
+static int match_literal_entry_chain(struct index_state *istate,
+				     const struct pathspec *ps,
+				     int head,
+				     const char *name, int namelen,
+				     int prefix, char *seen,
+				     unsigned flags, int retval)
+{
+	const struct pathspec_literal_index *idx = ps->literal_index;
+	int i;
+
+	for (i = head; i >= 0; i = idx->next[i]) {
+		const struct pathspec_item *item = &ps->items[i];
+		int how;
+
+		if (seen && seen[i] == MATCHED_EXACTLY)
+			continue;
+
+		how = match_pathspec_item(istate, item, prefix, name,
+					  namelen, flags);
+		if (how) {
+			if (retval < how)
+				retval = how;
+			if (seen && seen[i] < how)
+				seen[i] = how;
+			if (!seen && retval == MATCHED_EXACTLY)
+				return retval;
+		}
+	}
+	return retval;
+}
+
+static int do_match_pathspec_literal(struct index_state *istate,
+				     const struct pathspec *ps,
+				     const char *full_name, int full_namelen,
+				     int prefix, char *seen,
+				     unsigned flags)
+{
+	const struct pathspec_literal_index *idx = ps->literal_index;
+	const char *name = full_name + prefix;
+	int namelen = full_namelen - prefix;
+	int retval = 0;
+	int full_possible, check_mid_prefix, check_slash_prefix;
+	uint32_t raw_hash = PATHSPEC_FNV_OFFSET;
+	int pos;
+
+	full_possible = full_namelen > 0 &&
+			full_name[full_namelen - 1] != '/' &&
+			pathspec_literal_len_possible((uint32_t)full_namelen,
+						      idx->min_key_len,
+						      idx->max_key_len,
+						      idx->key_len_mask);
+
+	if (!seen && idx->has_empty_no_slash && !prefix) {
+		uint32_t h;
+		const struct pathspec_literal_entry *e;
+
+		if (!full_possible)
+			return MATCHED_RECURSIVELY;
+		h = pathspec_literal_hash_finalize(
+			pathspec_hash_buf(PATHSPEC_FNV_OFFSET,
+					  full_name, full_namelen));
+		e = pathspec_literal_find(idx->exact, idx->exact_mask,
+					  ps->items, h,
+					  full_name, (uint32_t)full_namelen);
+		if (e && ((e->flags & PATHSPEC_LITERAL_EXACT_NO_SLASH) ||
+			  ((flags & DO_MATCH_DIRECTORY) &&
+			   (e->flags & PATHSPEC_LITERAL_EXACT_WITH_SLASH))))
+			return MATCHED_EXACTLY;
+		return MATCHED_RECURSIVELY;
+	}
+
+	check_mid_prefix = prefix > 0 && prefix < full_namelen &&
+			   full_name[prefix - 1] != '/' &&
+			   full_name[prefix] != '/' &&
+			   pathspec_literal_len_possible((uint32_t)prefix,
+							 idx->min_key_len,
+							 idx->max_key_len,
+							 idx->key_len_mask);
+	check_slash_prefix = prefix > 0 &&
+			     full_name[prefix - 1] == '/' &&
+			     (prefix == 1 ? idx->empty_head >= 0 :
+			      pathspec_literal_len_possible((uint32_t)(prefix - 1),
+							    idx->min_key_len,
+							    idx->max_key_len,
+							    idx->key_len_mask));
+
+	if ((uint32_t)full_namelen < idx->min_key_len &&
+	    !check_slash_prefix &&
+	    !(idx->empty_head >= 0 && !prefix))
+		return 0;
+
+	/* Single forward pass computing incremental FNV-1a across boundaries. */
+	for (pos = 0; pos < full_namelen; pos++) {
+		unsigned char c = (unsigned char)full_name[pos];
+		const struct pathspec_literal_entry *e;
+
+		if (pos == prefix - 1 && check_slash_prefix) {
+			if (prefix == 1) {
+				retval = match_literal_entry_chain(
+					istate, ps, idx->empty_head,
+					name, namelen, prefix, seen,
+					flags, retval);
+			} else {
+				uint32_t h = pathspec_literal_hash_finalize(raw_hash);
+				e = pathspec_literal_find(idx->exact,
+							  idx->exact_mask,
+							  ps->items, h,
+							  full_name,
+							  (uint32_t)(prefix - 1));
+				if (e)
+					retval = match_literal_entry_chain(
+						istate, ps, e->item_idx,
+						name, namelen, prefix, seen,
+						flags, retval);
+			}
+			if (!seen && retval == MATCHED_EXACTLY)
+				return retval;
+			if (!seen && retval == MATCHED_RECURSIVELY &&
+			    !full_possible)
+				return retval;
+		} else if (c == '/' && pos >= prefix && pos > 0 &&
+			   pathspec_literal_len_possible((uint32_t)pos,
+							 idx->min_key_len,
+							 idx->max_key_len,
+							 idx->key_len_mask)) {
+			uint32_t h = pathspec_literal_hash_finalize(raw_hash);
+			e = pathspec_literal_find(idx->exact, idx->exact_mask,
+						  ps->items, h,
+						  full_name, (uint32_t)pos);
+			if (e) {
+				if (!seen) {
+					if (pos == full_namelen - 1)
+						return (e->flags & PATHSPEC_LITERAL_EXACT_WITH_SLASH) ?
+							MATCHED_EXACTLY :
+							MATCHED_RECURSIVELY;
+					retval = MATCHED_RECURSIVELY;
+					if (!full_possible)
+						return retval;
+				} else {
+					retval = match_literal_entry_chain(
+						istate, ps, e->item_idx,
+						name, namelen, prefix, seen,
+						flags, retval);
+				}
+			}
+		}
+
+		raw_hash = pathspec_hash_step(raw_hash, c);
+
+		if (pos == prefix - 1 && check_mid_prefix) {
+			uint32_t h = pathspec_literal_hash_finalize(raw_hash);
+			e = pathspec_literal_find(idx->exact, idx->exact_mask,
+						  ps->items, h,
+						  full_name, (uint32_t)prefix);
+			if (e) {
+				if (!seen) {
+					if (e->flags & PATHSPEC_LITERAL_EXACT_NO_SLASH) {
+						retval = MATCHED_RECURSIVELY;
+						if (!full_possible)
+							return retval;
+					}
+				} else {
+					retval = match_literal_entry_chain(
+						istate, ps, e->item_idx,
+						name, namelen, prefix, seen,
+						flags, retval);
+				}
+			}
+		}
+	}
+
+	if (full_possible) {
+		uint32_t h = pathspec_literal_hash_finalize(raw_hash);
+		const struct pathspec_literal_entry *e =
+			pathspec_literal_find(idx->exact, idx->exact_mask,
+					      ps->items, h,
+					      full_name, (uint32_t)full_namelen);
+		if (e) {
+			if (!seen) {
+				if ((e->flags & PATHSPEC_LITERAL_EXACT_NO_SLASH) ||
+				    ((flags & DO_MATCH_DIRECTORY) &&
+				     (e->flags & PATHSPEC_LITERAL_EXACT_WITH_SLASH)))
+					return MATCHED_EXACTLY;
+			} else {
+				retval = match_literal_entry_chain(
+					istate, ps, e->item_idx,
+					name, namelen, prefix, seen,
+					flags, retval);
+			}
+		}
+	}
+
+	if (idx->empty_head >= 0 && !prefix)
+		retval = match_literal_entry_chain(istate, ps, idx->empty_head,
+						   name, namelen, prefix,
+						   seen, flags, retval);
+
+	return retval;
+}
+
 /*
  * do_match_pathspec() is meant to ONLY be called by
  * match_pathspec_with_flags(); calling it directly risks pathspecs
@@ -543,6 +743,13 @@ static int do_match_pathspec(struct index_state *istate,
 		else
 			return 0;
 	}
+
+	if (ps->literal_index &&
+	    !(flags & (DO_MATCH_EXCLUDE | DO_MATCH_LEADING_PATHSPEC)) &&
+	    (!prefix || (namelen >= prefix &&
+			 !memcmp(name, ps->items[0].match, prefix))))
+		return do_match_pathspec_literal(istate, ps, name, namelen,
+						 prefix, seen, flags);
 
 	name += prefix;
 	namelen -= prefix;
