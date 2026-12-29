@@ -68,4 +68,10 @@ test_expect_success UNZIP '--mode=all includes .git dir contents' '
 	test_file_not_empty out
 '
 
+test_expect_success '--no-suffix creates diagnostics zip archive' '
+	test_when_finished rm -rf report &&
+	git diagnose --no-suffix -o report >out &&
+	test_path_is_file report/git-diagnostics.zip
+'
+
 test_done

@@ -154,8 +154,12 @@ int cmd_bugreport(int argc,
 	if (diagnose != DIAGNOSE_NONE) {
 		struct strbuf zip_path = STRBUF_INIT;
 		strbuf_add(&zip_path, report_path.buf, output_path_len);
-		strbuf_addstr(&zip_path, "git-diagnostics-");
-		strbuf_addftime(&zip_path, option_suffix, localtime_r(&now, &tm), 0, 0);
+		strbuf_addstr(&zip_path, "git-diagnostics");
+		if (option_suffix) {
+			strbuf_addch(&zip_path, '-');
+			strbuf_addftime(&zip_path, option_suffix,
+					localtime_r(&now, &tm), 0, 0);
+		}
 		strbuf_addstr(&zip_path, ".zip");
 
 		if (create_diagnostics_archive(the_repository, &zip_path, diagnose))

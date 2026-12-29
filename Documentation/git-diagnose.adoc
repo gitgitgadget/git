@@ -8,7 +8,8 @@ git-diagnose - Generate a zip archive of diagnostic information
 SYNOPSIS
 --------
 [verse]
-'git diagnose' [(-o | --output-directory) <path>] [(-s | --suffix) <format>]
+'git diagnose' [(-o | --output-directory) <path>]
+	       [(-s | --suffix) <format> | --no-suffix]
 	       [--mode=<mode>]
 
 DESCRIPTION
@@ -44,10 +45,13 @@ OPTIONS
 
 -s <format>::
 --suffix <format>::
+--no-suffix::
 	Specify an alternate suffix for the diagnostics archive name, to create
 	a file named 'git-diagnostics-<formatted-suffix>'. This should take the
 	form of a strftime(3) format string; the current local time will be
 	used.
+	`--no-suffix` disables the suffix and the archive is just named
+	`git-diagnostics.zip` without any disambiguation measure.
 
 --mode=(stats|all)::
 	Specify the type of diagnostics that should be collected. The default behavior
