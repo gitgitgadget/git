@@ -107,4 +107,13 @@ test_expect_success 'checkout-index --temp correctly reports error for submodule
 	test_grep "cannot create temporary submodule sub" stderr
 '
 
+test_expect_success 'checkout-index -u records the stat data of the written files' '
+	echo small >small &&
+	test-tool genzeros 1290000 >big &&
+	git add small big &&
+	rm small big &&
+	git checkout-index -u small big &&
+	git diff-files --exit-code -- small big
+'
+
 test_done

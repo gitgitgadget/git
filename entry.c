@@ -118,10 +118,8 @@ static int open_output_fd(char *path, const struct cache_entry *ce, int to_tempf
 int fstat_checkout_output(int fd, const struct checkout *state, struct stat *st)
 {
 	/* use fstat() only when path == ce->name */
-	if (fstat_is_reliable() &&
-	    state->refresh_cache && !state->base_dir_len) {
-		return !fstat(fd, st);
-	}
+	if (state->refresh_cache && !state->base_dir_len)
+		return !fstat_after_last_write(fd, st);
 	return 0;
 }
 

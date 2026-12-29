@@ -374,6 +374,8 @@ struct mingw_stat {
 int mingw_lstat(const char *file_name, struct stat *buf);
 int mingw_stat(const char *file_name, struct stat *buf);
 int mingw_fstat(int fd, struct stat *buf);
+int mingw_fstat_after_last_write(int fd, struct stat *buf);
+#define fstat_after_last_write mingw_fstat_after_last_write
 #ifdef fstat
 #undef fstat
 #endif
