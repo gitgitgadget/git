@@ -621,7 +621,12 @@ static void copy_or_rename_branch(const char *oldname, const char *newname, int 
 		 * Bad name --- this could be an attempt to rename a
 		 * ref that we used to allow to be created by accident.
 		 */
-		if (refs_ref_exists(get_main_ref_store(the_repository), oldref.buf))
+		if (refs_resolve_ref_unsafe(get_main_ref_store(the_repository),
+					    oldref.buf,
+					    RESOLVE_REF_READING |
+					    RESOLVE_REF_NO_RECURSE |
+					    RESOLVE_REF_ALLOW_BAD_NAME,
+					    NULL, NULL))
 			recovery = 1;
 		else {
 			int code = die_message(_("invalid branch name: '%s'"), oldname);
@@ -642,7 +647,8 @@ static void copy_or_rename_branch(const char *oldname, const char *newname, int 
 		}
 	}
 
-	if ((copy || !(oldref_usage & IS_HEAD)) && !refs_ref_exists(get_main_ref_store(the_repository), oldref.buf)) {
+	if (!recovery && (copy || !(oldref_usage & IS_HEAD)) &&
+	    !refs_ref_exists(get_main_ref_store(the_repository), oldref.buf)) {
 		if (oldref_usage & IS_HEAD)
 			die(_("no commit on branch '%s' yet"), oldname);
 		else
