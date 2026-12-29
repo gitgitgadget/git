@@ -1713,7 +1713,10 @@ static int files_copy_or_rename_ref(struct ref_store *ref_store,
 	struct files_ref_store *refs =
 		files_downcast(ref_store, REF_STORE_WRITE, "rename_ref");
 	struct object_id orig_oid;
-	int flag = 0, logmoved = 0;
+	int logmoved = 0;
+	unsigned int flag = 0;
+	int failure_errno = 0;
+	struct strbuf referent = STRBUF_INIT;
 	struct ref_lock *lock;
 	struct stat loginfo;
 	struct strbuf sb_oldref = STRBUF_INIT;
@@ -1732,9 +1735,14 @@ static int files_copy_or_rename_ref(struct ref_store *ref_store,
 		goto out;
 	}
 
-	if (!refs_resolve_ref_unsafe(&refs->base, oldrefname,
-				     RESOLVE_REF_READING | RESOLVE_REF_NO_RECURSE,
-				     &orig_oid, &flag)) {
+	if (check_refname_format(oldrefname, REFNAME_ALLOW_ONELEVEL) &&
+	    !refname_is_safe(oldrefname)) {
+		ret = error("refname %s not found", oldrefname);
+		goto out;
+	}
+
+	if (refs_read_raw_ref(&refs->base, oldrefname, &orig_oid,
+			      &referent, &flag, &failure_errno)) {
 		ret = error("refname %s not found", oldrefname);
 		goto out;
 	}
@@ -1851,6 +1859,7 @@ static int files_copy_or_rename_ref(struct ref_store *ref_store,
 			oldrefname, strerror(errno));
 	ret = 1;
  out:
+	strbuf_release(&referent);
 	strbuf_release(&sb_newref);
 	strbuf_release(&sb_oldref);
 	strbuf_release(&tmp_renamed_log);

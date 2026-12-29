@@ -108,7 +108,7 @@ test_expect_success 'branch -m cannot rename to a bad ref name' '
 	test_grep ! -e "broken\.\.\.ref" output
 '
 
-test_expect_failure 'branch -m can rename from a bad ref name' '
+test_expect_success 'branch -m can rename from a bad ref name' '
 	test-tool ref-store main update-ref msg "refs/heads/broken...ref" $main_sha1 $ZERO_OID REF_SKIP_REFNAME_VERIFICATION &&
 
 	test_when_finished "test-tool ref-store main delete-refs REF_NO_DEREF msg refs/heads/broken...ref" &&
@@ -117,6 +117,13 @@ test_expect_failure 'branch -m can rename from a bad ref name' '
 	git branch >output 2>error &&
 	test_grep ! -e "broken\.\.\.ref" error &&
 	test_grep ! -e "broken\.\.\.ref" output
+'
+
+test_expect_success 'branch -m cannot rename from non-ref in .git dir' '
+	echo precious >.git/my-private-file &&
+	echo precious >expect &&
+	test_must_fail git branch -m ../../my-private-file renamed &&
+	test_cmp expect .git/my-private-file
 '
 
 test_expect_success 'push cannot create a badly named ref' '
