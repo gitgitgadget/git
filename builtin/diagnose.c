@@ -8,7 +8,8 @@
 #include "diagnose.h"
 
 static const char * const diagnose_usage[] = {
-	N_("git diagnose [(-o | --output-directory) <path>] [(-s | --suffix) <format>]\n"
+	N_("git diagnose [(-o | --output-directory) <path>]\n"
+	   "             [(-s | --suffix) <format> | --no-suffix]\n"
 	   "             [--mode=<mode>]"),
 	NULL
 };
@@ -46,8 +47,12 @@ int cmd_diagnose(int argc,
 	strbuf_addstr(&zip_path, prefixed_filename);
 	strbuf_complete(&zip_path, '/');
 
-	strbuf_addstr(&zip_path, "git-diagnostics-");
-	strbuf_addftime(&zip_path, option_suffix, localtime_r(&now, &tm), 0, 0);
+	strbuf_addstr(&zip_path, "git-diagnostics");
+	if (option_suffix) {
+		strbuf_addch(&zip_path, '-');
+		strbuf_addftime(&zip_path, option_suffix,
+				localtime_r(&now, &tm), 0, 0);
+	}
 	strbuf_addstr(&zip_path, ".zip");
 
 	switch (safe_create_leading_directories(the_repository, zip_path.buf)) {

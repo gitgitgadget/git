@@ -129,6 +129,13 @@ test_expect_success UNZIP '--diagnose creates diagnostics zip archive' '
 	! "$GIT_UNZIP" -l "$zip_path" | grep ".git/"
 '
 
+test_expect_success '--diagnose --no-suffix creates diagnostics zip archive' '
+	test_when_finished rm -rf report &&
+	git bugreport --diagnose --no-suffix -o report >out &&
+	test_path_is_file report/git-bugreport.txt &&
+	test_path_is_file report/git-diagnostics.zip
+'
+
 test_expect_success UNZIP '--diagnose=stats excludes .git dir contents' '
 	test_when_finished rm -rf report &&
 
