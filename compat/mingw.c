@@ -9,6 +9,7 @@
 #include "environment.h"
 #include "repository.h"
 #include "gettext.h"
+#include "parallel-checkout.h"
 #include "run-command.h"
 #include "strbuf.h"
 #include "symlinks.h"
@@ -602,6 +603,7 @@ int mingw_rmdir(const char *pathname)
 	do {
 		if (!_wrmdir(wpathname)) {
 			invalidate_lstat_cache();
+			parallel_checkout_forget_new_dirs();
 			return 0;
 		}
 		if (!is_file_in_use_error(GetLastError()))

@@ -101,6 +101,115 @@ test_expect_success SYMLINKS,CASE_INSENSITIVE_FS 'do not follow symlinks collidi
 	test_path_is_missing e/x
 '
 
+test_expect_success CASE_INSENSITIVE_FS 'worker detects collision in a directory created by the checkout' '
+	test_when_finished "rm -rf new-dir" &&
+	git init new-dir &&
+	(
+		cd new-dir &&
+		git config filter.logger.smudge "\"$TEST_ROOT/logger_script\" %f" &&
+		empty_oid=$(git hash-object -w --stdin </dev/null) &&
+		lower_oid=$(echo lower | git hash-object -w --stdin) &&
+
+		# "d/A" has a filter, so it is written right away, into the
+		# directory "d" that this checkout creates. "d/a" is queued
+		# without looking for a file at its path first, so it is the
+		# worker that must see that "d/A" is in the way.
+		#
+		attr_oid=$(echo "d/A filter=logger" | git hash-object -w --stdin) &&
+
+		cat >objs <<-EOF &&
+		100644 $attr_oid	.gitattributes
+		100644 $empty_oid	d/A
+		100644 $lower_oid	d/a
+		EOF
+		git update-index --index-info <objs &&
+
+		GIT_TRACE2_EVENT="$(pwd)/trace" git -c core.ignoreCase=false \
+			-c checkout.workers=2 -c checkout.thresholdForParallelism=0 \
+			checkout . &&
+
+		echo d/A >expected.log &&
+		test_cmp expected.log filter.log &&
+		test_workers_in_event_trace 2 trace &&
+		test_grep "category.:.pcheckout.,.key.:.collision/basename.,.value.:.d/a.}" trace &&
+		echo lower >expect &&
+		test_cmp expect d/a
+	)
+'
+
+test_expect_success 'worker detects a foreign file in a directory created by the checkout' '
+	test_when_finished "rm -rf foreign" &&
+	git init foreign &&
+	(
+		cd foreign &&
+		mkdir d &&
+		echo a >d/a &&
+		echo b >d/b &&
+		echo c >d/c &&
+		echo "d/a filter=drop" >.gitattributes &&
+		git add . &&
+		git commit -m files &&
+
+		# "d/a" is written right away because of its filter, which
+		# stands in for another process that creates "d/b" before
+		# the worker does. "d/c" is there to have work for two workers.
+		#
+		write_script drop.sh <<-\EOF &&
+		cat && echo foreign >d/b
+		EOF
+		git config filter.drop.smudge "./drop.sh" &&
+		git config checkout.workers 2 &&
+		git config checkout.thresholdForParallelism 0 &&
+
+		rm -rf d &&
+		GIT_TRACE2_EVENT="$(pwd)/trace" git checkout-index -a -f &&
+		test_workers_in_event_trace 2 trace &&
+		test_grep "collision/basename.*d/b" trace &&
+		echo b >expect &&
+		test_cmp expect d/b &&
+
+		rm -rf d trace &&
+		test_must_fail env GIT_TRACE2_EVENT="$(pwd)/trace" \
+			git checkout-index -a 2>err &&
+		test_workers_in_event_trace 2 trace &&
+		test_grep "d/b already exists, no checkout" err &&
+		echo foreign >expect &&
+		test_cmp expect d/b
+	)
+'
+
+test_expect_success SYMLINKS,CASE_INSENSITIVE_FS 'new directory is not trusted after a symlink replaced it' '
+	test_when_finished "rm -rf replaced" &&
+	git init replaced &&
+	(
+		cd replaced &&
+		empty_oid=$(git hash-object -w --stdin </dev/null) &&
+		symlink_oid=$(printf target | git hash-object -w --stdin) &&
+		mkdir target &&
+
+		cat >objs <<-EOF &&
+		100644 $empty_oid	D/x
+		100644 $empty_oid	D/y
+		120000 $symlink_oid	d
+		EOF
+		git update-index --index-info <objs &&
+
+		# "D/x" creates the directory "D", which the symlink "d" then
+		# replaces. "D/y" must not be queued as if "D" were still there.
+		#
+		GIT_TRACE2_EVENT="$(pwd)/trace" git -c core.ignoreCase=false \
+			-c checkout.workers=2 -c checkout.thresholdForParallelism=0 \
+			checkout-index -f D/x d D/y &&
+
+		test_workers_in_event_trace 2 trace &&
+		test_grep ! "collision/" trace &&
+		test_path_is_file D/x &&
+		test_path_is_file D/y &&
+		test_path_is_missing target/x &&
+		test_path_is_missing target/y
+	)
+'
+
 # The two following tests check that parallel checkout correctly reports
 # colliding entries on clone. The sequential code detects a collision by
 # calling lstat() before trying to open(O_CREAT) a file. (Note that this only

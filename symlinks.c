@@ -2,6 +2,7 @@
 
 #include "git-compat-util.h"
 #include "gettext.h"
+#include "parallel-checkout.h"
 #include "setup.h"
 #include "symlinks.h"
 
@@ -346,8 +347,10 @@ int lstat_cache_aware_rmdir(const char *path)
 	/* Any change in this function must be made also in `mingw_rmdir()` */
 	int ret = rmdir(path);
 
-	if (!ret)
+	if (!ret) {
 		invalidate_lstat_cache();
+		parallel_checkout_forget_new_dirs();
+	}
 
 	return ret;
 }

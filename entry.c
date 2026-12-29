@@ -49,10 +49,13 @@ static void create_directories(const char *path, int path_len,
 		 */
 		if (mkdir(buf, 0777)) {
 			if (errno == EEXIST && state->force &&
-			    !unlink_or_warn(buf) && !mkdir(buf, 0777))
+			    !unlink_or_warn(buf) && !mkdir(buf, 0777)) {
+				parallel_checkout_add_new_dir(buf);
 				continue;
+			}
 			die_errno("cannot create directory at '%s'", buf);
 		}
+		parallel_checkout_add_new_dir(buf);
 	}
 	free(buf);
 }
@@ -439,6 +442,22 @@ static int check_path(const char *path, int len, struct stat *st, int skiplen)
 	return lstat(path, st);
 }
 
+/*
+ * Is the path in a directory that this checkout created, and that is still a
+ * directory? Then there is normally nothing at the path yet.
+ */
+static int in_new_dir(const char *path, int len, const struct checkout *state)
+{
+	const char *slash = path + len;
+
+	while (path < slash && *slash != '/')
+		slash--;
+	if (slash - path <= state->base_dir_len)
+		return 0;
+	return parallel_checkout_is_new_dir(path, slash - path) &&
+	       has_dirs_only_path(path, slash - path, state->base_dir_len);
+}
+
 static void mark_colliding_entries(const struct checkout *state,
 				   struct cache_entry *ce, struct stat *st)
 {
@@ -479,6 +498,21 @@ static void mark_colliding_entries(const struct checkout *state,
 	}
 }
 
+/*
+ * Try to queue the entry for parallel checkout. Loads the attributes of a
+ * regular file into 'ca_buf', and points '*ca' to them, if '*ca' is NULL.
+ */
+static int try_enqueue_checkout(struct cache_entry *ce, struct conv_attrs **ca,
+				struct conv_attrs *ca_buf,
+				const struct checkout *state, int *nr_checkouts)
+{
+	if (S_ISREG(ce->ce_mode) && !*ca) {
+		convert_attrs(state->istate, ca_buf, ce->name);
+		*ca = ca_buf;
+	}
+	return enqueue_checkout(ce, *ca, nr_checkouts);
+}
+
 int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 		      const struct checkout *state, char *topath,
 		      int *nr_checkouts)
@@ -509,6 +543,18 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 	strbuf_reset(&path);
 	strbuf_add(&path, state->base_dir, state->base_dir_len);
 	strbuf_add(&path, ce->name, ce_namelen(ce));
+
+	/*
+	 * There is normally nothing in the way of a file going into a directory
+	 * that this checkout created. Queue it without the lstat(): the worker
+	 * opens it with O_EXCL, and if another entry or another process did put
+	 * something there, the collision brings it back here, after the queue
+	 * is written, to take the path below.
+	 */
+	if (S_ISREG(ce->ce_mode) && !state->not_new &&
+	    in_new_dir(path.buf, path.len, state) &&
+	    !try_enqueue_checkout(ce, &ca, &ca_buf, state, nr_checkouts))
+		return 0;
 
 	if (!check_path(path.buf, path.len, &st, state->base_dir_len)) {
 		const struct submodule *sub;
@@ -581,12 +627,7 @@ int checkout_entry_ca(struct cache_entry *ce, struct conv_attrs *ca,
 
 	create_directories(path.buf, path.len, state);
 
-	if (S_ISREG(ce->ce_mode) && !ca) {
-		convert_attrs(state->istate, &ca_buf, ce->name);
-		ca = &ca_buf;
-	}
-
-	if (!enqueue_checkout(ce, ca, nr_checkouts))
+	if (!try_enqueue_checkout(ce, &ca, &ca_buf, state, nr_checkouts))
 		return 0;
 
 	return write_entry(ce, path.buf, ca, state, 0, nr_checkouts);
