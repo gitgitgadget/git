@@ -1391,6 +1391,26 @@ int mingw_fstat(int fd, struct stat *buf)
 	}
 }
 
+int mingw_fstat_after_last_write(int fd, struct stat *buf)
+{
+	HANDLE fh = (HANDLE)_get_osfhandle(fd);
+	/* -1: do not update the last-write time through this handle */
+	FILETIME keep = { 0xFFFFFFFF, 0xFFFFFFFF };
+
+	/*
+	 * Windows only promises that the timestamps are correct once the
+	 * handle that changed the file is closed, so a plain fstat() is not
+	 * enough here. The caller is done writing, so ask the file system not
+	 * to update the last-write time again through this handle; then the
+	 * value read now is the one that lstat() would see after the close.
+	 */
+	if (fh == INVALID_HANDLE_VALUE ||
+	    (GetFileType(fh) & ~FILE_TYPE_REMOTE) != FILE_TYPE_DISK ||
+	    !SetFileTime(fh, NULL, NULL, &keep))
+		return -1;
+	return get_file_info_by_handle(fh, buf);
+}
+
 static inline void time_t_to_filetime(time_t t, FILETIME *ft)
 {
 	long long winTime = t * 10000000LL + 116444736000000000LL;
