@@ -4,6 +4,7 @@
 #include "tree-walk.h"
 #include "dir.h"
 #include "gettext.h"
+#include "hashmap.h"
 #include "hex.h"
 #include "object-file.h"
 #include "odb.h"
@@ -1015,6 +1016,72 @@ static int match_wildcard_base(const struct pathspec_item *item,
 	return entry_interesting;
 }
 
+static enum interesting do_match_literal(const struct name_entry *entry,
+					 size_t pathlen,
+					 const struct strbuf *base,
+					 const struct pathspec *ps)
+{
+	const struct pathspec_literal_match *empty = pathspec_literal_empty(ps);
+	const char *base_str = base->buf;
+	size_t baselen = base->len;
+	unsigned int hash = 0;
+	size_t hashed = 0;
+	int is_dir = S_ISDIR(entry->mode);
+	int is_gitlink = S_ISGITLINK(entry->mode);
+
+	if (empty) {
+		if (empty->no_slash_idx >= 0)
+			return all_entries_interesting;
+		if (empty->with_slash_idx >= 0) {
+			if (baselen > 0 && base_str[0] == '/')
+				return all_entries_interesting;
+			if (!baselen && pathlen > 0 && entry->path[0] == '/')
+				return entry_interesting;
+		}
+	}
+
+	for (size_t pos = 0; pos < baselen; pos++) {
+		if (base_str[pos] == '/' && pos > 0) {
+			hash = hashed ? memhash_cont(hash, base_str + hashed,
+						     pos - hashed)
+				      : memhash(base_str, pos);
+			hashed = pos;
+			if (pathspec_literal_find(ps, hash, base_str, pos))
+				return all_entries_interesting;
+		}
+	}
+
+	if (baselen > 0) {
+		if (baselen == 1 ||
+		    !pathspec_literal_has_ancestor(ps, hash, base_str,
+						   baselen - 1, NULL, 0))
+			return all_entries_not_interesting;
+		hash = memhash_cont(hash, base_str + hashed, baselen - hashed);
+	}
+
+	if (baselen + pathlen > 0) {
+		unsigned int full_hash = baselen ?
+			memhash_cont(hash, entry->path, pathlen) :
+			memhash(entry->path, pathlen);
+		const struct pathspec_literal_match *m =
+			pathspec_literal_find_pair(ps, full_hash,
+						   base_str, baselen,
+						   entry->path, pathlen);
+
+		if (m && (m->no_slash_idx >= 0 ||
+			  ((is_dir || is_gitlink) && m->with_slash_idx >= 0)))
+			return entry_interesting;
+
+		if (is_dir &&
+		    pathspec_literal_has_ancestor(ps, full_hash,
+						  base_str, baselen,
+						  entry->path, pathlen))
+			return entry_interesting;
+	}
+
+	return entry_not_interesting;
+}
+
 /*
  * Is a tree entry interesting given the pathspec we have?
  *
@@ -1054,6 +1121,9 @@ static enum interesting do_match(struct index_state *istate,
 	}
 
 	pathlen = tree_entry_len(entry);
+
+	if (ps->literal_index && !exclude)
+		return do_match_literal(entry, pathlen, base, ps);
 
 	for (i = ps->nr - 1; i >= 0; i--) {
 		const struct pathspec_item *item = ps->items+i;

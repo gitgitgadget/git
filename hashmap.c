@@ -26,15 +26,20 @@ unsigned int strihash(const char *str)
 	return hash;
 }
 
-unsigned int memhash(const void *buf, size_t len)
+unsigned int memhash_cont(unsigned int hash_seed, const void *buf, size_t len)
 {
-	unsigned int hash = FNV32_BASE;
-	unsigned char *ucbuf = (unsigned char *) buf;
+	unsigned int hash = hash_seed;
+	const unsigned char *ucbuf = buf;
 	while (len--) {
 		unsigned int c = *ucbuf++;
 		hash = (hash * FNV32_PRIME) ^ c;
 	}
 	return hash;
+}
+
+unsigned int memhash(const void *buf, size_t len)
+{
+	return memhash_cont(FNV32_BASE, buf, len);
 }
 
 unsigned int memihash(const void *buf, size_t len)

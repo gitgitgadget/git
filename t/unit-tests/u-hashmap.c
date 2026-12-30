@@ -357,3 +357,15 @@ void test_hashmap__alloc_case_insensitive(void)
 {
 	setup(t_alloc, 1);
 }
+
+void test_hashmap__memhash_cont(void)
+{
+	const char *s = "dir/sub/file.txt";
+	unsigned int full = memhash(s, strlen(s));
+	unsigned int part = memhash(s, 4);
+
+	part = memhash_cont(part, s + 4, 4);
+	part = memhash_cont(part, s + 8, strlen(s) - 8);
+	cl_assert_equal_u(part, full);
+	cl_assert_equal_u(memhash_cont(full, "", 0), full);
+}

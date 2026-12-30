@@ -9,6 +9,7 @@
 #include "config.h"
 #include "environment.h"
 #include "gettext.h"
+#include "hashmap.h"
 #include "hex.h"
 #include "object-name.h"
 #include "odb.h"
@@ -68,6 +69,23 @@ static int show_recursive(struct ls_tree_options *options, const char *base,
 
 	if (!options->pathspec.nr)
 		return 0;
+
+	if (options->pathspec.literal_index) {
+		size_t len = strlen(pathname);
+		unsigned int hash;
+		const struct pathspec_literal_match *m;
+
+		if (!baselen && !len)
+			return 0;
+		hash = baselen ? memhash_cont(memhash(base, baselen), pathname, len)
+			       : memhash(pathname, len);
+		if (pathspec_literal_has_ancestor(&options->pathspec, hash,
+						  base, baselen, pathname, len))
+			return 1;
+		m = pathspec_literal_find_pair(&options->pathspec, hash,
+					       base, baselen, pathname, len);
+		return m && m->with_slash_idx >= 0;
+	}
 
 	for (i = 0; i < options->pathspec.nr; i++) {
 		const char *spec = options->pathspec.items[i].match;
@@ -427,6 +445,7 @@ int cmd_ls_tree(int argc,
 	for (i = 0; i < options.pathspec.nr; i++)
 		options.pathspec.items[i].nowildcard_len = options.pathspec.items[i].len;
 	options.pathspec.has_wildcard = 0;
+	pathspec_build_literal_index(&options.pathspec);
 	tree = repo_parse_tree_indirect(the_repository, &oid);
 	if (!tree)
 		die("not a tree object");

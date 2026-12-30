@@ -2,6 +2,13 @@
 #define PATHSPEC_H
 
 struct index_state;
+struct pathspec_literal_index;
+
+struct pathspec_literal_match {
+	int item_idx;
+	int no_slash_idx;
+	int with_slash_idx;
+};
 
 /* Pathspec magic */
 #define PATHSPEC_FROMTOP	(1<<0)
@@ -53,7 +60,23 @@ struct pathspec {
 		} *attr_match;
 		struct attr_check *attr_check;
 	} *items;
+	struct pathspec_literal_index *literal_index;
 };
+
+void pathspec_build_literal_index(struct pathspec *pathspec);
+const struct pathspec_literal_match *
+pathspec_literal_empty(const struct pathspec *ps);
+const struct pathspec_literal_match *
+pathspec_literal_find(const struct pathspec *ps, unsigned int hash,
+		      const char *key, size_t len);
+const struct pathspec_literal_match *
+pathspec_literal_find_pair(const struct pathspec *ps, unsigned int hash,
+			   const char *a, size_t alen,
+			   const char *b, size_t blen);
+int pathspec_literal_has_ancestor(const struct pathspec *ps, unsigned int hash,
+				  const char *a, size_t alen,
+				  const char *b, size_t blen);
+int pathspec_literal_next(const struct pathspec *ps, int item_idx);
 
 #define GUARD_PATHSPEC(ps, mask) \
 	do { \

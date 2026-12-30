@@ -109,12 +109,13 @@
  * `strhash` and `strihash` take 0-terminated strings, while `memhash` and
  * `memihash` operate on arbitrary-length memory.
  * `strihash` and `memihash` are case insensitive versions.
- * `memihash_cont` is a variant of `memihash` that allows a computation to be
+ * `memhash_cont` and `memihash_cont` allow a hash computation to be
  * continued with another chunk of data.
  */
 unsigned int strhash(const char *buf);
 unsigned int strihash(const char *buf);
 unsigned int memhash(const void *buf, size_t len);
+unsigned int memhash_cont(unsigned int hash_seed, const void *buf, size_t len);
 unsigned int memihash(const void *buf, size_t len);
 unsigned int memihash_cont(unsigned int hash_seed, const void *buf, size_t len);
 
