@@ -195,10 +195,11 @@ static int read_patches(const char *range, struct string_list *list,
 		} else if (skip_prefix(line, "@@ ", &p)) {
 			p = strstr(p, "@@");
 			strbuf_addstr(&buf, "@@");
-			if (current_filename && p[2])
-				strbuf_addf(&buf, " %s:", current_filename);
-			if (p)
+			if (p) {
+				if (current_filename && p[2])
+					strbuf_addf(&buf, " %s:", current_filename);
 				strbuf_addstr(&buf, p + 2);
+			}
 		} else if (!line[0])
 			/*
 			 * A completely blank (not ' \n', which is context)
