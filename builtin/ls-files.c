@@ -454,11 +454,11 @@ static void show_files(struct repository *repo, struct dir_struct *dir)
 		if (ce_skip_worktree(ce))
 			continue;
 		/*
-		 * match_pathspec() is linear in pathspec.nr, so prefilter only
-		 * the single-pathspec case. Only entries shown by show_ce()
-		 * satisfy --error-unmatch.
+		 * match_pathspec() is linear in pathspec.nr without an index,
+		 * so prefilter only the single-pathspec or literal-indexed
+		 * cases. Only entries shown by show_ce() satisfy --error-unmatch.
 		 */
-		if (pathspec.nr == 1 &&
+		if ((pathspec.nr == 1 || pathspec.literal_index) &&
 		    !match_pathspec(repo->index, &pathspec, fullname.buf,
 				    fullname.len, max_prefix_len, NULL,
 				    S_ISDIR(ce->ce_mode) ||
