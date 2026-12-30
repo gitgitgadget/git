@@ -156,4 +156,57 @@ test_expect_success 'add --pathspec-from-file, diff, status, and rm work with in
 	test_grep "rm .pad/01." actual
 '
 
+test_expect_success 'tree-walk matches files, gitlinks, deep paths, and excludes' '
+	cat >expect <<-EOF &&
+	foo-bar/x
+	foo/bar
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	submod
+	EOF
+	git ls-tree -r --name-only HEAD -- $PAD a/ submod submod/ submod/inner foo/bar foo-bar >actual &&
+	test_cmp expect actual &&
+
+	cat >expect <<-EOF &&
+	$deep_file
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git ls-tree -r --name-only HEAD -- $PAD "$deep_file" >actual &&
+	test_cmp expect actual &&
+
+	git ls-tree -r --name-only HEAD >expect &&
+	git ls-tree -r --name-only HEAD -- $PAD . >actual &&
+	test_cmp expect actual &&
+
+	echo submod >expect &&
+	git diff-tree -r --name-only HEAD~1 HEAD -- $PAD submod >actual &&
+	test_cmp expect actual &&
+
+	cat >expect <<-EOF &&
+	b/c
+	b/sub/e
+	b/sub/f
+	$(printf "pad/%02d\n" $(test_seq 1 20))
+	EOF
+	git diff-tree --root -r --name-only --no-commit-id HEAD~1 -- $PAD b ":!b/d" >actual &&
+	test_cmp expect actual
+'
+
+test_expect_success 'log and threaded grep handle indexed literal pathspecs' '
+	git log --format=%s -- $PAD submod >actual &&
+	test_write_lines submod init >expect &&
+	test_cmp expect actual &&
+
+	git log --format=%s -- $PAD "$deep_file" >actual &&
+	test_write_lines init >expect &&
+	test_cmp expect actual &&
+
+	orig_head=$(git rev-parse HEAD) &&
+	test_when_finished "git reset -q --hard $orig_head" &&
+	echo needle >foo/bar &&
+	git commit -q -m needle foo/bar &&
+	echo "HEAD:foo/bar:needle" >expect &&
+	git grep --threads=4 needle HEAD -- $PAD foo/bar >actual &&
+	test_cmp expect actual
+'
+
 test_done

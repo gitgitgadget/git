@@ -69,6 +69,13 @@ pathspec_literal_empty(const struct pathspec *ps);
 const struct pathspec_literal_match *
 pathspec_literal_find(const struct pathspec *ps, unsigned int hash,
 		      const char *key, size_t len);
+const struct pathspec_literal_match *
+pathspec_literal_find_pair(const struct pathspec *ps, unsigned int hash,
+			   const char *a, size_t alen,
+			   const char *b, size_t blen);
+int pathspec_literal_has_ancestor(const struct pathspec *ps, unsigned int hash,
+				  const char *a, size_t alen,
+				  const char *b, size_t blen);
 int pathspec_literal_next(const struct pathspec *ps, int item_idx);
 
 #define GUARD_PATHSPEC(ps, mask) \

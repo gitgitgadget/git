@@ -7,6 +7,7 @@
 #include "environment.h"
 #include "gettext.h"
 #include "hashmap.h"
+#include "mem-pool.h"
 #include "pathspec.h"
 #include "attr.h"
 #include "read-cache.h"
@@ -606,7 +607,9 @@ struct pathspec_literal_entry {
 
 struct pathspec_literal_index {
 	struct hashmap exact;
+	struct hashmap ancestors;
 	struct pathspec_literal_entry *exact_entries;
+	struct mem_pool ancestor_pool;
 	const struct pathspec_literal_match *empty;
 	int *next;
 };
@@ -655,6 +658,23 @@ literal_map_find(const struct hashmap *map, unsigned int hash,
 	return container_of_or_null(e, struct pathspec_literal_entry, ent);
 }
 
+static int literal_ancestor_insert(struct pathspec_literal_index *idx,
+				   const char *key, size_t key_len)
+{
+	unsigned int hash = memhash(key, key_len);
+	struct pathspec_literal_entry *e;
+
+	if (literal_map_find(&idx->ancestors, hash, key, key_len, NULL, 0))
+		return 0;
+
+	e = mem_pool_calloc(&idx->ancestor_pool, 1, sizeof(*e));
+	hashmap_entry_init(&e->ent, hash);
+	e->key = key;
+	e->key_len = key_len;
+	hashmap_add(&idx->ancestors, &e->ent);
+	return 1;
+}
+
 static void free_literal_pathspec_index(struct pathspec *pathspec)
 {
 	struct pathspec_literal_index *idx = pathspec->literal_index;
@@ -662,7 +682,9 @@ static void free_literal_pathspec_index(struct pathspec *pathspec)
 	if (!idx)
 		return;
 	hashmap_clear(&idx->exact);
+	hashmap_clear(&idx->ancestors);
 	free(idx->exact_entries);
+	mem_pool_discard(&idx->ancestor_pool, 0);
 	free(idx->next);
 	FREE_AND_NULL(pathspec->literal_index);
 }
@@ -681,6 +703,25 @@ pathspec_literal_find(const struct pathspec *ps, unsigned int hash,
 		literal_map_find(&ps->literal_index->exact, hash,
 				 key, len, NULL, 0);
 	return e ? &e->match : NULL;
+}
+
+const struct pathspec_literal_match *
+pathspec_literal_find_pair(const struct pathspec *ps, unsigned int hash,
+			   const char *a, size_t alen,
+			   const char *b, size_t blen)
+{
+	struct pathspec_literal_entry *e =
+		literal_map_find(&ps->literal_index->exact, hash,
+				 a, alen, b, blen);
+	return e ? &e->match : NULL;
+}
+
+int pathspec_literal_has_ancestor(const struct pathspec *ps, unsigned int hash,
+				  const char *a, size_t alen,
+				  const char *b, size_t blen)
+{
+	return !!literal_map_find(&ps->literal_index->ancestors, hash,
+				  a, alen, b, blen);
 }
 
 int pathspec_literal_next(const struct pathspec *ps, int item_idx)
@@ -718,7 +759,13 @@ void pathspec_build_literal_index(struct pathspec *pathspec)
 
 	idx = xcalloc(1, sizeof(*idx));
 	hashmap_init(&idx->exact, literal_entry_cmp, NULL, pathspec->nr);
+	{
+		struct hashmap empty_ancestors =
+			HASHMAP_INIT(literal_entry_cmp, NULL);
+		idx->ancestors = empty_ancestors;
+	}
 	ALLOC_ARRAY(idx->exact_entries, pathspec->nr);
+	mem_pool_init(&idx->ancestor_pool, 0);
 	ALLOC_ARRAY(idx->next, pathspec->nr);
 
 	/*
@@ -762,6 +809,17 @@ void pathspec_build_literal_index(struct pathspec *pathspec)
 		hashmap_add(&idx->exact, &e->ent);
 		if (!key_len)
 			idx->empty = &e->match;
+
+		/*
+		 * Insert directory ancestors deepest-to-shallowest; once an
+		 * ancestor is already present, all of its parents are too.
+		 */
+		for (size_t pos = key_len; pos > 1; pos--) {
+			if (item->match[pos - 1] != '/')
+				continue;
+			if (!literal_ancestor_insert(idx, item->match, pos - 1))
+				break;
+		}
 	}
 
 	pathspec->literal_index = idx;
