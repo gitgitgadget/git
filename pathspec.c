@@ -6,6 +6,7 @@
 #include "dir.h"
 #include "environment.h"
 #include "gettext.h"
+#include "hashmap.h"
 #include "pathspec.h"
 #include "attr.h"
 #include "read-cache.h"
@@ -592,6 +593,180 @@ static void NORETURN unsupported_magic(const char *pattern,
 	    pattern, sb.buf);
 }
 
+#define PATHSPEC_LITERAL_INDEX_MIN 16
+#define PATHSPEC_LITERAL_INDEX_MAGIC \
+	(PATHSPEC_FROMTOP | PATHSPEC_LITERAL | PATHSPEC_GLOB)
+
+struct pathspec_literal_entry {
+	struct hashmap_entry ent;
+	const char *key;
+	size_t key_len;
+	struct pathspec_literal_match match;
+};
+
+struct pathspec_literal_index {
+	struct hashmap exact;
+	struct pathspec_literal_entry *exact_entries;
+	const struct pathspec_literal_match *empty;
+	int *next;
+};
+
+struct literal_lookup_key {
+	const char *a;
+	size_t alen;
+	const char *b;
+	size_t blen;
+};
+
+static int literal_entry_cmp(const void *cmp_data UNUSED,
+			     const struct hashmap_entry *eptr,
+			     const struct hashmap_entry *entry_or_key,
+			     const void *keydata)
+{
+	const struct pathspec_literal_entry *e =
+		container_of(eptr, const struct pathspec_literal_entry, ent);
+
+	if (keydata) {
+		const struct literal_lookup_key *k = keydata;
+		if (e->key_len != k->alen + k->blen)
+			return 1;
+		return (k->alen && memcmp(e->key, k->a, k->alen)) ||
+		       (k->blen && memcmp(e->key + k->alen, k->b, k->blen));
+	} else {
+		const struct pathspec_literal_entry *e2 =
+			container_of(entry_or_key,
+				     const struct pathspec_literal_entry, ent);
+		return e->key_len != e2->key_len ||
+		       (e->key_len && memcmp(e->key, e2->key, e->key_len));
+	}
+}
+
+static struct pathspec_literal_entry *
+literal_map_find(const struct hashmap *map, unsigned int hash,
+		 const char *a, size_t alen,
+		 const char *b, size_t blen)
+{
+	struct literal_lookup_key lookup = {
+		.a = a, .alen = alen,
+		.b = b, .blen = blen,
+	};
+	struct hashmap_entry *e = hashmap_get_from_hash(map, hash, &lookup);
+
+	return container_of_or_null(e, struct pathspec_literal_entry, ent);
+}
+
+static void free_literal_pathspec_index(struct pathspec *pathspec)
+{
+	struct pathspec_literal_index *idx = pathspec->literal_index;
+
+	if (!idx)
+		return;
+	hashmap_clear(&idx->exact);
+	free(idx->exact_entries);
+	free(idx->next);
+	FREE_AND_NULL(pathspec->literal_index);
+}
+
+const struct pathspec_literal_match *
+pathspec_literal_empty(const struct pathspec *ps)
+{
+	return ps->literal_index->empty;
+}
+
+const struct pathspec_literal_match *
+pathspec_literal_find(const struct pathspec *ps, unsigned int hash,
+		      const char *key, size_t len)
+{
+	struct pathspec_literal_entry *e =
+		literal_map_find(&ps->literal_index->exact, hash,
+				 key, len, NULL, 0);
+	return e ? &e->match : NULL;
+}
+
+int pathspec_literal_next(const struct pathspec *ps, int item_idx)
+{
+	return ps->literal_index->next[item_idx];
+}
+
+void pathspec_build_literal_index(struct pathspec *pathspec)
+{
+	struct pathspec_literal_index *idx;
+	int i, exact_nr = 0;
+
+	if (pathspec->literal_index)
+		return;
+
+	if (pathspec->nr < PATHSPEC_LITERAL_INDEX_MIN ||
+	    pathspec->has_wildcard ||
+	    (pathspec->magic & ~PATHSPEC_LITERAL_INDEX_MAGIC))
+		return;
+
+	/*
+	 * init_pathspec_item() skips prefix_path_gently() for :(top) and
+	 * :(prefix:N), so patterns like ":(top)dir//" keep a trailing "//".
+	 * Stripping a single '/' would leave a trailing '/' in the key, so
+	 * fall back to the linear matcher to preserve existing behavior.
+	 */
+	for (i = 0; i < pathspec->nr; i++) {
+		const struct pathspec_item *item = &pathspec->items[i];
+
+		if (item->len >= 2 &&
+		    item->match[item->len - 1] == '/' &&
+		    item->match[item->len - 2] == '/')
+			return;
+	}
+
+	idx = xcalloc(1, sizeof(*idx));
+	hashmap_init(&idx->exact, literal_entry_cmp, NULL, pathspec->nr);
+	ALLOC_ARRAY(idx->exact_entries, pathspec->nr);
+	ALLOC_ARRAY(idx->next, pathspec->nr);
+
+	/*
+	 * Insert in ascending order and prepend duplicates so duplicate key
+	 * chains visit items in descending index order, matching
+	 * do_match_pathspec()'s linear loop.
+	 */
+	for (i = 0; i < pathspec->nr; i++) {
+		const struct pathspec_item *item = &pathspec->items[i];
+		size_t key_len = item->len;
+		int has_slash = 0;
+		unsigned int hash;
+		struct pathspec_literal_entry *e;
+
+		if (key_len > 0 && item->match[key_len - 1] == '/') {
+			key_len--;
+			has_slash = 1;
+		}
+
+		hash = memhash(item->match, key_len);
+		e = literal_map_find(&idx->exact, hash,
+				     item->match, key_len, NULL, 0);
+		if (e) {
+			idx->next[i] = e->match.item_idx;
+			e->match.item_idx = i;
+			if (has_slash)
+				e->match.with_slash_idx = i;
+			else
+				e->match.no_slash_idx = i;
+			continue;
+		}
+
+		e = &idx->exact_entries[exact_nr++];
+		hashmap_entry_init(&e->ent, hash);
+		e->key = item->match;
+		e->key_len = key_len;
+		e->match.item_idx = i;
+		e->match.no_slash_idx = has_slash ? -1 : i;
+		e->match.with_slash_idx = has_slash ? i : -1;
+		idx->next[i] = -1;
+		hashmap_add(&idx->exact, &e->ent);
+		if (!key_len)
+			idx->empty = &e->match;
+	}
+
+	pathspec->literal_index = idx;
+}
+
 void parse_pathspec(struct pathspec *pathspec,
 		    unsigned magic_mask, unsigned flags,
 		    const char *prefix, const char **argv)
@@ -682,6 +857,8 @@ void parse_pathspec(struct pathspec *pathspec,
 			BUG("PATHSPEC_MAXDEPTH_VALID and PATHSPEC_KEEP_ORDER are incompatible");
 		QSORT(pathspec->items, pathspec->nr, pathspec_item_cmp);
 	}
+
+	pathspec_build_literal_index(pathspec);
 }
 
 void parse_pathspec_file(struct pathspec *pathspec, unsigned magic_mask,
@@ -725,6 +902,7 @@ void copy_pathspec(struct pathspec *dst, const struct pathspec *src)
 	int i, j;
 
 	*dst = *src;
+	dst->literal_index = NULL;
 	DUP_ARRAY(dst->items, src->items, dst->nr);
 
 	for (i = 0; i < dst->nr; i++) {
@@ -742,11 +920,16 @@ void copy_pathspec(struct pathspec *dst, const struct pathspec *src)
 
 		d->attr_check = attr_check_dup(s->attr_check);
 	}
+
+	if (src->literal_index)
+		pathspec_build_literal_index(dst);
 }
 
 void clear_pathspec(struct pathspec *pathspec)
 {
 	int i, j;
+
+	free_literal_pathspec_index(pathspec);
 
 	for (i = 0; i < pathspec->nr; i++) {
 		free((void *)pathspec->items[i].match);

@@ -16,6 +16,7 @@
 #include "dir.h"
 #include "environment.h"
 #include "gettext.h"
+#include "hashmap.h"
 #include "name-hash.h"
 #include "object-file.h"
 #include "path.h"
@@ -496,6 +497,122 @@ static int match_pathspec_item(struct index_state *istate,
 	return 0;
 }
 
+static int match_literal_entry(struct index_state *istate,
+			       const struct pathspec *ps,
+			       const struct pathspec_literal_match *m,
+			       const char *name, int namelen,
+			       int prefix, char *seen,
+			       unsigned flags, int retval)
+{
+	if (!m)
+		return retval;
+
+	if (!seen) {
+		int idxs[2] = { m->no_slash_idx, m->with_slash_idx };
+
+		for (int k = 0; k < 2; k++) {
+			int how;
+
+			if (idxs[k] < 0)
+				continue;
+			how = match_pathspec_item(istate, &ps->items[idxs[k]],
+						  prefix, name, namelen, flags);
+			if (retval < how)
+				retval = how;
+			if (retval == MATCHED_EXACTLY)
+				return retval;
+		}
+		return retval;
+	}
+
+	for (int i = m->item_idx; i >= 0; i = pathspec_literal_next(ps, i)) {
+		int how;
+
+		if (seen[i] == MATCHED_EXACTLY)
+			continue;
+		how = match_pathspec_item(istate, &ps->items[i],
+					  prefix, name, namelen, flags);
+		if (how) {
+			if (retval < how)
+				retval = how;
+			if (seen[i] < how)
+				seen[i] = how;
+		}
+	}
+	return retval;
+}
+
+static int do_match_pathspec_literal(struct index_state *istate,
+				     const struct pathspec *ps,
+				     const char *full_name, int full_namelen,
+				     int prefix, char *seen,
+				     unsigned flags)
+{
+	const char *name = full_name + prefix;
+	int namelen = full_namelen - prefix;
+	int retval = 0;
+	unsigned int hash = 0;
+	int hashed = 0, probed_len = -1;
+
+	if (!prefix) {
+		retval = match_literal_entry(istate, ps,
+					     pathspec_literal_empty(ps),
+					     name, namelen, prefix, seen,
+					     flags, retval);
+		if (!seen && retval == MATCHED_EXACTLY)
+			return retval;
+	} else {
+		int plen = full_name[prefix - 1] == '/' ? prefix - 1 : prefix;
+		const struct pathspec_literal_match *m;
+
+		if (plen) {
+			hash = memhash(full_name, plen);
+			hashed = plen;
+			m = pathspec_literal_find(ps, hash, full_name, plen);
+		} else {
+			m = pathspec_literal_empty(ps);
+		}
+		probed_len = plen;
+		retval = match_literal_entry(istate, ps, m,
+					     name, namelen, prefix, seen,
+					     flags, retval);
+		if (!seen && retval == MATCHED_EXACTLY)
+			return retval;
+	}
+
+	for (int pos = prefix; pos < full_namelen; pos++) {
+		if (full_name[pos] == '/' && pos > 0 && pos != probed_len) {
+			const struct pathspec_literal_match *m;
+
+			hash = hashed ? memhash_cont(hash, full_name + hashed,
+						     pos - hashed)
+				      : memhash(full_name, pos);
+			hashed = pos;
+			m = pathspec_literal_find(ps, hash, full_name, pos);
+			retval = match_literal_entry(istate, ps, m,
+						     name, namelen, prefix,
+						     seen, flags, retval);
+			if (!seen && retval == MATCHED_EXACTLY)
+				return retval;
+		}
+	}
+
+	if (full_namelen > 0 && full_name[full_namelen - 1] != '/' &&
+	    full_namelen > prefix) {
+		const struct pathspec_literal_match *m;
+
+		hash = hashed ? memhash_cont(hash, full_name + hashed,
+					     full_namelen - hashed)
+			      : memhash(full_name, full_namelen);
+		m = pathspec_literal_find(ps, hash, full_name, full_namelen);
+		retval = match_literal_entry(istate, ps, m,
+					     name, namelen, prefix, seen,
+					     flags, retval);
+	}
+
+	return retval;
+}
+
 /*
  * do_match_pathspec() is meant to ONLY be called by
  * match_pathspec_with_flags(); calling it directly risks pathspecs
@@ -543,6 +660,13 @@ static int do_match_pathspec(struct index_state *istate,
 		else
 			return 0;
 	}
+
+	if (ps->literal_index &&
+	    !(flags & (DO_MATCH_EXCLUDE | DO_MATCH_LEADING_PATHSPEC)) &&
+	    (!prefix || (namelen >= prefix &&
+			 !memcmp(name, ps->items[0].match, prefix))))
+		return do_match_pathspec_literal(istate, ps, name, namelen,
+						 prefix, seen, flags);
 
 	name += prefix;
 	namelen -= prefix;
