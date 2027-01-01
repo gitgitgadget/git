@@ -33,8 +33,7 @@ There are 4 main options for integrating the remote branch:
 3. `git pull --no-rebase` runs `git merge`.
 4. `git pull --squash` runs `git merge --squash`
 
-You can also set the configuration options `pull.rebase`, `pull.squash`,
-or `pull.ff` with your preferred behaviour.
+You can configure the default behavior with `pull.rebase` and `pull.ff`.
 
 If there's a merge conflict during the merge or rebase that you don't
 want to handle, you can safely abort it with `git merge --abort` or
